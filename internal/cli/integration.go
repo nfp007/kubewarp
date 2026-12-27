@@ -3,12 +3,13 @@ package cli
 import (
 	"bufio"
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -50,41 +51,51 @@ type setupFlags struct {
 	nameSet, guardSet bool
 	// promptSet / promptRightSet: --prompt / --prompt-right were given.
 	promptSet, promptRightSet bool
+	addPath, addPathSet       bool // --add-path
+	firstRun                  bool // ask first; do nothing if the shell is set up
 }
 
 func setupCmd(env Env) *cobra.Command {
 	var f setupFlags
 	c := &cobra.Command{
 		Use:   "setup",
-		Short: "Install the shell integration into fish, zsh and bash (asks per shell)",
-		Long: `Detect the installed shells and ask, per shell, whether to load the kw function
-from its startup file:
+		Short: "Set up the shell you run it from (fish, zsh or bash)",
+		Long: `Load the kw function from the startup file of the shell you run this in (--shell
+picks another one):
 
   fish  ~/.config/fish/conf.d/kubewarp.fish   (a file of its own)
   zsh   ~/.zshrc                               (a block between kubewarp markers)
   bash  ~/.bashrc (~/.bash_profile on macOS)   (a block between kubewarp markers)
 
-Setup also asks whether to show the selected cluster in your prompt: plain (⎈ prod in
-its colour), arrow (a coloured block with a Powerline arrow; needs a Powerline or Nerd
-font) or none. Your prompt itself is not edited: kubewarp init wraps it when the shell
-starts.
+Setup asks at most three things: whether to add kubewarp's directory to PATH (only if it
+is missing there), how to show the selected cluster in your prompt, and whether to import
+existing kubeconfigs (only while the cluster list is empty). Your prompt itself is not
+edited: kubewarp init wraps it when the shell starts.
 
+--remove takes the integration out of every shell that has it.
 Without a terminal nothing is changed unless --yes is given.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			f.nameSet, f.guardSet = c.Flags().Changed("name"), c.Flags().Changed("no-guard")
 			f.promptSet, f.promptRightSet = c.Flags().Changed("prompt"), c.Flags().Changed("prompt-right")
+			f.addPathSet = c.Flags().Changed("add-path")
+			if f.firstRun {
+				return firstRun(env)
+			}
 			return runSetup(env, f)
 		},
 	}
-	c.Flags().BoolVarP(&f.yes, "yes", "y", false, "do not ask; set up every detected shell")
+	c.Flags().BoolVarP(&f.yes, "yes", "y", false, "do not ask; use the defaults")
 	c.Flags().BoolVar(&f.remove, "remove", false, "remove the integration")
 	c.Flags().BoolVar(&f.dryRun, "dry-run", false, "show what would change")
-	c.Flags().StringSliceVar(&f.shells, "shell", nil, "only these shells (fish, zsh, bash)")
+	c.Flags().StringSliceVar(&f.shells, "shell", nil, "set up these shells instead of the current one (fish, zsh, bash)")
 	c.Flags().StringVar(&f.opts.Name, "name", shell.DefaultFn, "name of the shell function")
 	c.Flags().BoolVar(&f.opts.NoGuard, "no-guard", false, "do not wrap oc and kubectl")
 	c.Flags().StringVar(&f.opts.Prompt, "prompt", "", "show the selected cluster in the prompt: plain, arrow or none")
 	c.Flags().BoolVar(&f.opts.PromptRight, "prompt-right", false, "also show the kube context in the right prompt (fish, zsh)")
+	c.Flags().BoolVar(&f.addPath, "add-path", false, "add kubewarp's directory to PATH (=false: never)")
+	c.Flags().BoolVar(&f.firstRun, "first-run", false, "ask whether to set up, unless done already (install script)")
+	_ = c.Flags().MarkHidden("first-run")
 	return c
 }
 
@@ -116,30 +127,6 @@ func (a *asker) ask(question string) (answer, ok bool) {
 	return false, true
 }
 
-// confirm asks a yes/no question with the default def; ok=false without a terminal.
-func (a *asker) confirm(question string, def bool) (answer, ok bool) {
-	if a.yes || !a.env.Interactive {
-		return def, false
-	}
-	hint := "[y/N]"
-	if def {
-		hint = "[Y/n]"
-	}
-	fmt.Fprintf(a.env.Stderr, "%s %s ", question, hint)
-	line, err := a.in.ReadString('\n')
-	if err != nil && line == "" {
-		fmt.Fprintln(a.env.Stderr)
-		return def, true
-	}
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "y", "yes":
-		return true, true
-	case "n", "no":
-		return false, true
-	}
-	return def, true
-}
-
 // text asks for a line of text; empty input returns def. ok=false without a terminal.
 func (a *asker) text(question, def string) (answer string, ok bool) {
 	if a.yes || !a.env.Interactive {
@@ -162,9 +149,8 @@ var fnNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 // validFnName reports whether name works as a function name in fish, bash and zsh.
 func validFnName(name string) bool { return fnNameRE.MatchString(name) }
 
-// chooseName keeps the installed name and guard setting unless flags set them, and in a
-// terminal asks for the name (default: the installed one, else kw).
-func chooseName(env Env, a *asker, targets []setup.Target, f *setupFlags) {
+// keepInstalled keeps the installed name and guard setting unless flags set them.
+func keepInstalled(targets []setup.Target, f *setupFlags) {
 	for _, t := range targets {
 		if o, ok := setup.Installed(t); ok {
 			if !f.nameSet {
@@ -176,35 +162,15 @@ func chooseName(env Env, a *asker, targets []setup.Target, f *setupFlags) {
 			break
 		}
 	}
-	if f.nameSet || f.remove {
-		return
-	}
-	for {
-		name, ok := a.text("Name of the cluster switch command", f.opts.Name)
-		if !ok {
-			return
-		}
-		if !validFnName(name) {
-			fmt.Fprintf(env.Stderr, "%q is not a valid name (a letter or _, then letters, digits, - and _)\n", name)
-			continue
-		}
-		if path, found := tools.LookPath(name, env.Getenv("PATH")); found {
-			fmt.Fprintf(env.Stderr, "note: %s is also a program (%s); the %s function hides it in your shell\n", name, path, name)
-		}
-		f.opts.Name = name
-		return
-	}
 }
 
 // choosePrompt keeps the installed prompt options unless flags set them, and in a
-// terminal asks for the style (default: the installed one, else plain) and, for fish and
-// zsh, the context on the right. Arrow is checked against the font first.
+// terminal asks for the style (default: the installed one, else plain). The arrow is shown
+// as it will look, so a font without Powerline symbols is visible before choosing.
 func choosePrompt(env Env, a *asker, targets []setup.Target, f *setupFlags) {
 	// The first shell that has a prompt chosen (a Powerlevel10k zsh has none).
-	installed := ""
 	for _, t := range targets {
 		if o, ok := setup.Installed(t); ok && o.Prompt != "" {
-			installed = o.Prompt
 			if !f.promptSet {
 				f.opts.Prompt = o.Prompt
 			}
@@ -219,79 +185,129 @@ func choosePrompt(env Env, a *asker, targets []setup.Target, f *setupFlags) {
 			f.opts.PromptRight = false
 		}
 	}()
-	if f.remove || f.promptSet {
+	if f.promptSet || a.yes || !env.Interactive || !slices.ContainsFunc(targets, func(t setup.Target) bool { return !setup.UsesP10k(t) }) {
 		return
 	}
 	w := env.Stderr
-	def := f.opts.Prompt
-	if def == "" {
-		def = shell.PromptPlain
-	}
-	asked := false
+	styles := []string{shell.PromptPlain, shell.PromptArrow, shell.PromptNone}
+	def := max(slices.Index(styles, f.opts.Prompt), 0) + 1
+	fmt.Fprintln(w, "\nShow the selected cluster in your prompt?")
+	fmt.Fprintf(w, "  1) %s\n", shell.Segment("", shell.PromptPlain, "blue", "⎈ prod"))
+	fmt.Fprintf(w, "  2) %s  (if it ends in a box or \"?\", your font has no arrow: take 1)\n", shell.Segment("", shell.PromptArrow, "blue", "⎈ prod"))
+	fmt.Fprintln(w, "  3) no")
 	for {
-		style, ok := a.text("Show the selected cluster in your prompt? plain = ⎈ prod in its colour, arrow = coloured block, none", def)
-		if !ok {
+		answer, _ := a.text("Choice", strconv.Itoa(def))
+		n, err := strconv.Atoi(answer)
+		if err != nil {
+			n = slices.Index(styles, strings.ToLower(answer)) + 1
+		}
+		if n >= 1 && n <= len(styles) {
+			f.opts.Prompt = styles[n-1]
+			return
+		}
+		fmt.Fprintf(w, "%q: answer 1, 2 or 3\n", answer)
+	}
+}
+
+// choosePath decides whether the startup file adds kubewarp's directory to PATH: without
+// it the shell finds neither kubewarp nor, therefore, its integration. It asks only when
+// kubewarp is not in PATH and the directory is not in the startup file yet.
+func choosePath(env Env, a *asker, targets []setup.Target, f *setupFlags) {
+	if f.addPathSet && !f.addPath {
+		return
+	}
+	for _, t := range targets {
+		if o, ok := setup.Installed(t); ok && o.Path != "" {
+			f.opts.Path = o.Path
 			break
 		}
-		asked = true
-		if !slices.Contains(shell.PromptStyles, style) {
-			fmt.Fprintf(w, "%q: answer plain, arrow or none\n", style)
-			continue
-		}
-		if style == shell.PromptArrow && installed != shell.PromptArrow && !fontShowsArrow(env, a) {
-			style = shell.PromptPlain
-			fmt.Fprintln(w, "Using plain for now.")
-		}
-		f.opts.Prompt = style
-		break
 	}
-	if !asked || f.promptRightSet || f.opts.Prompt == shell.PromptNone {
+	_, found := tools.LookPath("kubewarp", env.Getenv("PATH"))
+	if env.Exe == "" || (found && !f.addPath) {
 		return
 	}
-	if !slices.ContainsFunc(targets, func(t setup.Target) bool { return t.Shell == "fish" || t.Shell == "zsh" }) {
-		return
-	}
-	if right, ok := a.confirm("Also show the kube context in the right prompt (fish, zsh)?", f.opts.PromptRight); ok {
-		f.opts.PromptRight = right
+	dir := filepath.Dir(env.Exe)
+	text, ok := setup.PathText(setupEnv(env), dir)
+	switch {
+	case !ok:
+		fmt.Fprintf(env.Stderr, "note: %s is not in your PATH; add it yourself, or %s will not load\n", dir, f.opts.Name)
+	case text == f.opts.Path:
+	case f.addPath:
+		f.opts.Path = text
+	default:
+		yes, asked := a.ask(fmt.Sprintf("%s is not in your PATH. Add it?", tilde(env, dir)))
+		if yes {
+			f.opts.Path = text
+		} else if asked {
+			fmt.Fprintf(env.Stderr, "note: %s will not load until %s is in your PATH\n", f.opts.Name, tilde(env, dir))
+		}
 	}
 }
 
-// fontShowsArrow prints a sample arrow segment and asks whether it renders; if not, it
-// prints how to get a font with Powerline symbols.
-func fontShowsArrow(env Env, a *asker) bool {
-	w := env.Stderr
-	fmt.Fprintf(w, "\n  %s~ $\n\n", shell.Segment("", shell.PromptArrow, "blue", "⎈ prod"))
-	if yes, ok := a.confirm(`Do you see a solid arrow (not a box or "?") after "prod"?`, true); !ok || yes {
-		return true
-	}
-	fmt.Fprintln(w, "\nYour terminal font has no Powerline symbols. Install a Powerline or Nerd font:")
-	fmt.Fprintln(w, "  https://github.com/powerline/fonts")
-	fmt.Fprintln(w, "  https://www.nerdfonts.com")
-	if cmd := fontCommand(env); cmd != "" {
-		fmt.Fprintln(w, "  for example: "+cmd)
-	}
-	fmt.Fprintln(w, "then select it in your terminal's settings and run: kubewarp setup --prompt arrow")
-	return false
-}
-
-// fontCommand returns a command that installs a font with Powerline symbols, for the
-// system's package manager ("" if unknown).
-func fontCommand(env Env) string {
-	if env.GOOS == "darwin" {
-		return "brew install --cask font-meslo-lg-nerd-font"
-	}
-	path := env.Getenv("PATH")
-	for _, c := range [][2]string{
-		{"apt", "sudo apt install fonts-powerline"},
-		{"dnf", "sudo dnf install powerline-fonts"},
-		{"pacman", "sudo pacman -S powerline-fonts"},
-		{"zypper", "sudo zypper install powerline-fonts"},
-	} {
-		if _, ok := tools.LookPath(c[0], path); ok {
-			return c[1]
+// currentShell returns the shell kubewarp was started from, else the login shell, else "".
+func currentShell(env Env) string {
+	if env.ParentShell != nil {
+		if sh := env.ParentShell(); sh != "" {
+			return sh
 		}
+	}
+	if sh := filepath.Base(env.Getenv("SHELL")); shell.Supported(sh) {
+		return sh
 	}
 	return ""
+}
+
+// setupTargets returns the shells to work on: those given by --shell; for --remove every
+// detected one; else the current shell.
+func setupTargets(env Env, f setupFlags) ([]setup.Target, error) {
+	senv := setupEnv(env)
+	shells := f.shells
+	if len(shells) == 0 {
+		if f.remove {
+			return setup.Detect(senv), nil
+		}
+		sh := currentShell(env)
+		if sh == "" {
+			return nil, usagef("cannot tell which shell you use; pass --shell fish, zsh or bash")
+		}
+		shells = []string{sh}
+	}
+	var targets []setup.Target
+	for _, sh := range shells {
+		if !shell.Supported(sh) {
+			return nil, usagef("unsupported shell %q (one of %s)", sh, strings.Join(shell.Shells, ", "))
+		}
+		targets = append(targets, setup.Target{Shell: sh, File: setup.File(senv, sh)})
+	}
+	return targets, nil
+}
+
+// firstRun offers the setup for the current shell, unless it is set up already. An
+// integration that cannot load, because kubewarp is not in PATH, does not count.
+func firstRun(env Env) error {
+	f := setupFlags{opts: setup.Options{Name: shell.DefaultFn}}
+	targets, err := setupTargets(env, f)
+	if err != nil {
+		return err
+	}
+	t := targets[0]
+	_, inPath := tools.LookPath("kubewarp", env.Getenv("PATH"))
+	if o, ok := setup.Installed(t); ok && (inPath || o.Path != "" || env.Exe == "") {
+		fmt.Fprintf(env.Stderr, "✓ %s is already set up (%s)\n", t.Shell, tilde(env, t.File))
+		return nil
+	}
+	a := &asker{env: env, in: bufio.NewReader(env.Stdin)}
+	yes, _ := a.ask(fmt.Sprintf("Set up kubewarp for %s now?", t.Shell))
+	if !yes {
+		cmd := "kubewarp"
+		if !inPath && env.Exe != "" {
+			cmd = tilde(env, env.Exe)
+		}
+		fmt.Fprintf(env.Stderr, "Later: %s setup\n", cmd)
+		return nil
+	}
+	env.Stdin = a.in // keep what the reader has buffered
+	return runSetup(env, f)
 }
 
 // targetOptions returns the options for t: no prompt hook under Powerlevel10k, no
@@ -316,23 +332,9 @@ func runSetup(env Env, f setupFlags) error {
 	if f.promptRightSet && f.opts.PromptRight && f.promptSet && f.opts.Prompt == shell.PromptNone {
 		return usagef("--prompt-right needs --prompt plain or arrow")
 	}
-	for _, sh := range f.shells {
-		if !shell.Supported(sh) {
-			return usagef("unsupported shell %q (one of %s)", sh, strings.Join(shell.Shells, ", "))
-		}
-	}
-	senv := setupEnv(env)
-	targets := setup.Detect(senv)
-	if len(f.shells) > 0 {
-		targets = slices.DeleteFunc(targets, func(t setup.Target) bool { return !slices.Contains(f.shells, t.Shell) })
-		for _, sh := range f.shells {
-			if !slices.ContainsFunc(targets, func(t setup.Target) bool { return t.Shell == sh }) {
-				targets = append(targets, setup.Target{Shell: sh, File: setup.File(senv, sh)})
-			}
-		}
-	}
-	if len(targets) == 0 {
-		return errors.New("no supported shell found (fish, zsh, bash)")
+	targets, err := setupTargets(env, f)
+	if err != nil {
+		return err
 	}
 	p, err := paths.FromEnv(env.Getenv)
 	if err != nil {
@@ -340,8 +342,11 @@ func runSetup(env Env, f setupFlags) error {
 	}
 	w := env.Stderr
 	a := &asker{env: env, yes: f.yes || f.dryRun, in: bufio.NewReader(env.Stdin)}
-	chooseName(env, a, targets, &f)
-	choosePrompt(env, a, targets, &f)
+	keepInstalled(targets, &f)
+	if !f.remove {
+		choosePath(env, a, targets, &f)
+		choosePrompt(env, a, targets, &f)
+	}
 	var skipped, changed []string
 	for _, t := range targets {
 		opts := targetOptions(t, f.opts)
@@ -350,30 +355,16 @@ func runSetup(env Env, f setupFlags) error {
 			return err
 		}
 		file := tilde(env, t.File)
-		var q string
-		switch {
-		case f.remove && st == setup.Missing:
+		if f.remove && st == setup.Missing {
 			continue
-		case f.remove:
-			q = fmt.Sprintf("Remove the %s integration from %s?", t.Shell, file)
-		case st == setup.Current:
-			fmt.Fprintf(w, "✓ %-4s already set up (%s)\n", t.Shell, file)
-			continue
-		case st == setup.Outdated:
-			q = fmt.Sprintf("Update the %s integration in %s?", t.Shell, file)
-			if o, ok := setup.Installed(t); ok {
-				q = fmt.Sprintf("Update the %s integration in %s (%s → %s)?", t.Shell, file, o.Describe(), opts.Describe())
-			}
-		default:
-			login := ""
-			if t.Login {
-				login = " (your login shell)"
-			}
-			q = fmt.Sprintf("Set up %s for %s%s in %s?", f.opts.Name, t.Shell, login, file)
 		}
 		if !f.remove {
-			if opts.Prompt != f.opts.Prompt {
+			if setup.UsesP10k(t) && f.opts.Prompt != shell.PromptNone {
 				fmt.Fprintf(w, "note: %s uses Powerlevel10k, which draws its own prompt; kubewarp adds no prompt hook there (docs/install.md shows a p10k segment)\n", file)
+			}
+			if st == setup.Current {
+				fmt.Fprintf(w, "✓ %s already set up (%s)\n", t.Shell, file)
+				continue
 			}
 			if opts.Prompt == shell.PromptPlain || opts.Prompt == shell.PromptArrow {
 				for _, n := range setup.PromptSegments(t, opts.PromptRight) {
@@ -381,13 +372,14 @@ func runSetup(env Env, f setupFlags) error {
 				}
 			}
 		}
-		yes, ok := a.ask(q)
-		if !ok {
+		if !a.yes && !env.Interactive {
 			skipped = append(skipped, t.Shell)
 			continue
 		}
-		if !yes {
-			continue
+		if f.remove {
+			if yes, _ := a.ask(fmt.Sprintf("Remove the %s integration from %s?", t.Shell, file)); !yes {
+				continue
+			}
 		}
 		if f.dryRun {
 			fmt.Fprintf(w, "--- %s would contain:\n", file)
@@ -402,7 +394,7 @@ func runSetup(env Env, f setupFlags) error {
 		if f.remove {
 			verb = "removed from"
 		}
-		fmt.Fprintf(w, "✓ %-4s %s %s\n", t.Shell, verb, file)
+		fmt.Fprintf(w, "✓ %s %s %s\n", t.Shell, verb, file)
 	}
 	if len(skipped) > 0 {
 		fmt.Fprintf(w, "no terminal to ask: %s not changed; run kubewarp setup --yes\n", strings.Join(skipped, ", "))
@@ -417,7 +409,7 @@ func runSetup(env Env, f setupFlags) error {
 	if err := offerImport(env, a, p); err != nil {
 		return err
 	}
-	if legacy := setup.Legacy(senv); len(legacy) > 0 && slices.Contains(changed, "fish") {
+	if legacy := setup.Legacy(setupEnv(env)); len(legacy) > 0 && slices.Contains(changed, "fish") {
 		fmt.Fprintln(w, "\nFiles of the old ks shell tool are still installed. Where kubewarp defines a function")
 		fmt.Fprintln(w, "of the same name (oc and kubectl with the guard on), kubewarp's takes precedence;")
 		fmt.Fprintln(w, "remove these files once you no longer need them (remove the calls to old prompt")
@@ -427,7 +419,15 @@ func runSetup(env Env, f setupFlags) error {
 		}
 	}
 	if len(changed) > 0 {
-		fmt.Fprintf(w, "\nOpen a new shell (or: exec %s) to load %s.\n", changed[0], f.opts.Name)
+		next, does := f.opts.Name, "pick a cluster"
+		if cfg, _, err := config.Load(p.ConfigFile()); err == nil && len(cfg.Clusters) == 0 {
+			next, does = f.opts.Name+" new", "add your first cluster"
+		}
+		reload := "exec " + changed[0]
+		if changed[0] == "bash" && env.GOOS == "darwin" {
+			reload += " -l" // .bash_profile is read by login shells only
+		}
+		fmt.Fprintf(w, "\nNow run:\n  %-12s load it in this shell (new shells have it)\n  %-12s %s\n", reload, next, does)
 	}
 	return nil
 }
@@ -625,4 +625,6 @@ var ksSubcommandHelp = [][2]string{
 	{"doctor", "check the setup"},
 	{"manage", "add, rename, recolour, reorder, delete clusters"},
 	{"new", "create a cluster"},
+	{"update", "update kubewarp"},
+	{"uninstall", "remove kubewarp"},
 }

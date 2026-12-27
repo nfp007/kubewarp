@@ -24,17 +24,14 @@ func TestSetupAsks(t *testing.T) {
 	}
 
 	f.interactive = true
-	f.stdin = "\n\n\nn\n" // default name, default prompt, no context right, no for zsh
-	if code := f.run("setup"); code != ExitOK || f.h.Read(t, ".zshrc") != "export A=1\n" {
-		t.Fatalf("declined: %d %s", code, f.stderr.String())
-	}
-	if !strings.Contains(f.stderr.String(), "Set up kw for zsh (your login shell) in ~/.zshrc? [Y/n]") {
-		t.Errorf("question:\n%s", f.stderr.String())
-	}
-
-	f.stdin = "\n\n\n\ny\n" // default name, prompt, right; default yes for the shell, yes for the import
+	f.stdin = "\ny\n" // default prompt, import
 	if code := f.run("setup"); code != ExitOK {
 		t.Fatalf("setup: %d %s", code, f.stderr.String())
+	}
+	for _, not := range []string{"PATH", "Name of", "right prompt"} {
+		if strings.Contains(f.stderr.String(), not) {
+			t.Errorf("asked about %q:\n%s", not, f.stderr.String())
+		}
 	}
 	if got := f.h.Read(t, ".zshrc"); !strings.Contains(got, setup.BeginMarker) || !strings.Contains(got, `eval "$(kubewarp init zsh --prompt plain)"`) {
 		t.Errorf("zshrc:\n%s", got)
@@ -65,8 +62,13 @@ func TestSetupYesAndFirstRun(t *testing.T) {
 		t.Errorf("no terminal: help expected, got %d %q", code, f.stdout.String())
 	}
 	f.interactive = true
-	f.stdin = "\n\ny\nn\n" // name, prompt (bash: no right question), yes, no import
-	if code := f.run(); code != ExitOK || !strings.Contains(f.stderr.String(), "not set up in any shell") {
+	f.parent = "bash"
+	f.stdin = "n\n"
+	if code := f.run(); code != ExitOK || f.h.Read(t, ".bashrc") != "" {
+		t.Fatalf("declined: %d %s", code, f.stderr.String())
+	}
+	f.stdin = "y\n\nn\n" // yes, default prompt, no import
+	if code := f.run(); code != ExitOK || !strings.Contains(f.stderr.String(), "Set up kubewarp for bash now? [Y/n]") {
 		t.Fatalf("first run: %d %s", code, f.stderr.String())
 	}
 	if !strings.Contains(f.h.Read(t, ".bashrc"), "kubewarp init bash") {
@@ -136,39 +138,127 @@ func TestPromptConfigCheckComplete(t *testing.T) {
 	}
 }
 
-func TestSetupAsksName(t *testing.T) {
+// Setup touches only the shell it is run from, not $SHELL and not the other ones.
+func TestSetupCurrentShell(t *testing.T) {
 	f := newFixture(t)
 	f.h.Setenv("SHELL", "/bin/zsh")
 	f.h.Write(t, ".zshrc", "")
-	f.interactive = true
-	f.stdin = "-x\nkx\n\n\ny\nn\n" // invalid name, then kx; default prompt and right; yes for zsh; no import
-	if code := f.run("setup", "--no-guard"); code != ExitOK {
+	f.h.Write(t, ".bashrc", "")
+	f.parent = "fish"
+	if code := f.run("setup", "--yes"); code != ExitOK {
 		t.Fatalf("setup: %d %s", code, f.stderr.String())
 	}
-	errOut := f.stderr.String()
-	for _, want := range []string{"Name of the cluster switch command [kw]: ", `"-x" is not a valid name`, "Set up kx for zsh"} {
-		if !strings.Contains(errOut, want) {
-			t.Errorf("stderr lacks %q:\n%s", want, errOut)
-		}
+	if f.h.Read(t, ".zshrc") != "" || f.h.Read(t, ".bashrc") != "" {
+		t.Error("another shell was changed")
 	}
-	if got := f.h.Read(t, ".zshrc"); !strings.Contains(got, "kubewarp init zsh --name kx --no-guard --prompt plain") {
-		t.Fatalf("zshrc:\n%s", got)
+	if !strings.Contains(f.h.Read(t, ".config/fish/conf.d/kubewarp.fish"), "kubewarp init fish") {
+		t.Error("fish not set up")
+	}
+	if !strings.Contains(f.stderr.String(), "exec fish") {
+		t.Errorf("next step:\n%s", f.stderr.String())
 	}
 
-	// Re-runs without flags keep the installed name and guard setting.
+	// --remove covers every shell.
+	f.run("setup", "--yes", "--shell", "bash")
+	if code := f.run("setup", "--yes", "--remove"); code != ExitOK || strings.Contains(f.h.Read(t, ".bashrc"), "kubewarp") {
+		t.Errorf("remove: %d %s", code, f.stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(f.h.Dir, ".config/fish/conf.d/kubewarp.fish")); err == nil {
+		t.Error("fish file not removed")
+	}
+
+	f.parent = ""
+	f.h.Setenv("SHELL", "/bin/tcsh")
+	if code := f.run("setup", "--yes"); code != ExitUsage || !strings.Contains(f.stderr.String(), "--shell") {
+		t.Errorf("unknown shell: %d %s", code, f.stderr.String())
+	}
+}
+
+func TestSetupPath(t *testing.T) {
+	f := newFixture(t)
+	f.parent, f.interactive = "zsh", true
+	f.exe = filepath.Join(f.h.Dir, ".local/bin/kubewarp")
+	f.h.Write(t, ".zshrc", "")
+	const line = `*) export PATH="$HOME/.local/bin:$PATH" ;;`
+
+	f.stdin = "n\n\nn\n" // no PATH, default prompt, no import
+	if code := f.run("setup"); code != ExitOK || strings.Contains(f.h.Read(t, ".zshrc"), "PATH=") ||
+		!strings.Contains(f.stderr.String(), "~/.local/bin is not in your PATH. Add it? [Y/n]") ||
+		!strings.Contains(f.stderr.String(), "kw will not load until") {
+		t.Fatalf("declined: %d %s\n%s", code, f.stderr.String(), f.h.Read(t, ".zshrc"))
+	}
+	f.stdin = "\n\nn\n"
+	if code := f.run("setup"); code != ExitOK || !strings.Contains(f.h.Read(t, ".zshrc"), line) {
+		t.Fatalf("accepted: %d %s\n%s", code, f.stderr.String(), f.h.Read(t, ".zshrc"))
+	}
+	// Not asked again, whether the shell was restarted or not; the entry stays.
 	before := f.h.Read(t, ".zshrc")
-	f.interactive = false
+	for _, restarted := range []bool{false, true} {
+		if restarted {
+			bin := filepath.Join(f.h.Dir, ".local/bin")
+			f.h.Write(t, ".local/bin/kubewarp", "")
+			if err := os.Chmod(filepath.Join(bin, "kubewarp"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			f.h.Setenv("PATH", bin)
+		}
+		f.stdin = "\nn\n"
+		if code := f.run("setup"); code != ExitOK || strings.Contains(f.stderr.String(), "not in your PATH") || f.h.Read(t, ".zshrc") != before {
+			t.Errorf("re-run (restarted %v): %d %s", restarted, code, f.stderr.String())
+		}
+	}
+	if code := f.run("setup", "--yes", "--add-path=false"); code != ExitOK || strings.Contains(f.h.Read(t, ".zshrc"), "PATH=") {
+		t.Errorf("--add-path=false: %d\n%s", code, f.h.Read(t, ".zshrc"))
+	}
+	if code := f.run("setup", "--yes", "--add-path"); code != ExitOK || !strings.Contains(f.h.Read(t, ".zshrc"), line) {
+		t.Errorf("--add-path: %d\n%s", code, f.h.Read(t, ".zshrc"))
+	}
+}
+
+func TestSetupFirstRun(t *testing.T) {
+	f := newFixture(t)
+	f.parent, f.interactive = "fish", true
+	f.exe = filepath.Join(f.h.Dir, ".local/bin/kubewarp")
+	f.stdin = "n\n"
+	if code := f.run("setup", "--first-run"); code != ExitOK || !strings.Contains(f.stderr.String(), "Later: ~/.local/bin/kubewarp setup") {
+		t.Errorf("declined: %d %s", code, f.stderr.String())
+	}
+	f.stdin = "\n\n\nn\n" // yes, PATH, prompt, no import
+	if code := f.run("setup", "--first-run"); code != ExitOK || !strings.Contains(f.h.Read(t, ".config/fish/conf.d/kubewarp.fish"), "set -gx PATH") {
+		t.Errorf("accepted: %d %s", code, f.stderr.String())
+	}
+	f.stdin = ""
+	if code := f.run("setup", "--first-run"); code != ExitOK || !strings.Contains(f.stderr.String(), "already set up") {
+		t.Errorf("again: %d %s", code, f.stderr.String())
+	}
+	// Set up earlier without PATH: it does not load, so offer to repair it.
+	f.run("setup", "--yes", "--add-path=false")
+	f.stdin = "\n\n\nn\n"
+	if code := f.run("setup", "--first-run"); code != ExitOK || !strings.Contains(f.h.Read(t, ".config/fish/conf.d/kubewarp.fish"), "set -gx PATH") {
+		t.Errorf("repair: %d %s", code, f.stderr.String())
+	}
+}
+
+func TestSetupKeepsOptions(t *testing.T) {
+	f := newFixture(t)
+	f.parent = "zsh"
+	f.h.Write(t, ".zshrc", "")
+	if code := f.run("setup", "--yes", "--name", "-x"); code != ExitUsage {
+		t.Errorf("invalid name: %d", code)
+	}
+	if code := f.run("setup", "--yes", "--name", "kx", "--no-guard", "--prompt", "plain"); code != ExitOK {
+		t.Fatalf("setup: %d %s", code, f.stderr.String())
+	}
+	before := f.h.Read(t, ".zshrc")
+	if !strings.Contains(before, "kubewarp init zsh --name kx --no-guard --prompt plain") {
+		t.Fatalf("zshrc:\n%s", before)
+	}
 	if code := f.run("setup", "--yes"); code != ExitOK || f.h.Read(t, ".zshrc") != before {
 		t.Errorf("--yes changed the options: %d\n%s", code, f.h.Read(t, ".zshrc"))
 	}
-	f.interactive = true
-	f.stdin = "\n"
-	if code := f.run("setup"); code != ExitOK || !strings.Contains(f.stderr.String(), "[kx]: ") || f.h.Read(t, ".zshrc") != before {
+	f.interactive, f.stdin = true, "\nn\n"
+	if code := f.run("setup"); code != ExitOK || f.h.Read(t, ".zshrc") != before {
 		t.Errorf("re-run: %d %s", code, f.stderr.String())
-	}
-	f.interactive = false
-	if code := f.run("setup", "--yes", "--name", "kw"); code != ExitOK || !strings.Contains(f.h.Read(t, ".zshrc"), "init zsh --no-guard --prompt plain)") {
-		t.Errorf("--name kw: %d\n%s", code, f.h.Read(t, ".zshrc"))
 	}
 }
 
@@ -189,20 +279,24 @@ func TestSetupPrompt(t *testing.T) {
 		t.Errorf("--yes changed an old install: %d\n%s", code, f.h.Read(t, ".zshrc"))
 	}
 
-	// Arrow, font check answered no: hints, plain; context right yes.
 	f.interactive = true
-	f.stdin = "\nfancy\narrow\nn\ny\n\n" // name; invalid style; arrow; no arrow seen; right yes; update yes
-	if code := f.run("setup", "--shell", "zsh"); code != ExitOK {
+	f.stdin = "fancy\n4\n2\nn\n" // two invalid answers; arrow; no import
+	if code := f.run("setup", "--shell", "zsh", "--prompt-right"); code != ExitOK {
 		t.Fatalf("setup: %d %s", code, f.stderr.String())
 	}
 	errOut := f.stderr.String()
-	for _, want := range []string{`"fancy": answer plain, arrow or none`, shell.ArrowGlyph, "https://www.nerdfonts.com", "kubewarp setup --prompt arrow", "Using plain for now.", "prompt plain + context right"} {
+	for _, want := range []string{`"fancy": answer 1, 2 or 3`, `"4": answer`, shell.ArrowGlyph, "Choice [1]: "} {
 		if !strings.Contains(errOut, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, errOut)
 		}
 	}
-	if got := f.h.Read(t, ".zshrc"); !strings.Contains(got, "kubewarp init zsh --prompt plain --prompt-right") {
+	if got := f.h.Read(t, ".zshrc"); !strings.Contains(got, "kubewarp init zsh --prompt arrow --prompt-right") {
 		t.Fatalf("zshrc:\n%s", got)
+	}
+	// The installed style is the default.
+	f.stdin = "\nn\n"
+	if code := f.run("setup", "--shell", "zsh"); code != ExitOK || !strings.Contains(f.stderr.String(), "Choice [2]: ") || !strings.Contains(f.stderr.String(), "already set up") {
+		t.Errorf("re-run: %d %s", code, f.stderr.String())
 	}
 
 	// Flags skip the questions.

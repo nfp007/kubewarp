@@ -2,22 +2,25 @@
 # Install kubewarp from a GitHub release.
 #
 #   curl -fsSL https://raw.githubusercontent.com/nfp007/kubewarp/main/scripts/install.sh | bash
-#   curl -fsSL .../install.sh | bash -s -- --version v0.2.0 --dir /usr/local/bin
+#   curl -fsSL .../install.sh | bash -s -- --version v0.3.0 --dir /usr/local/bin
 #
 # Downloads the archive for this OS and CPU, verifies it against checksums.txt and
-# installs the binary. Works with the bash 3.2 that ships with macOS.
+# installs the binary. In a terminal it then offers to set up your shell (kubewarp setup;
+# --no-setup skips that). Works with the bash 3.2 that ships with macOS.
 #
 # Environment:
 #   KUBEWARP_VERSION      release tag to install (default: latest)
 #   KUBEWARP_INSTALL_DIR  target directory (default: ~/.local/bin)
 #   KUBEWARP_BASE_URL     where release files live (default: GitHub release download URL);
 #                         a local directory works too, e.g. a goreleaser dist/ for testing
+#   KUBEWARP_NO_SETUP     1 = same as --no-setup
 set -euo pipefail
 
 REPO="nfp007/kubewarp"
 version="${KUBEWARP_VERSION:-latest}"
 dir="${KUBEWARP_INSTALL_DIR:-$HOME/.local/bin}"
 base="${KUBEWARP_BASE_URL:-}"
+no_setup="${KUBEWARP_NO_SETUP:-}"
 
 die() {
   echo "kubewarp install: $*" >&2
@@ -34,8 +37,12 @@ while [ $# -gt 0 ]; do
       dir="${2:?--dir needs a path}"
       shift 2
       ;;
+    --no-setup)
+      no_setup=1
+      shift
+      ;;
     -h | --help)
-      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) die "unknown option: $1" ;;
@@ -96,8 +103,13 @@ mkdir -p "$dir"
 install -m 0755 "$tmp/kubewarp" "$dir/kubewarp"
 
 echo "✓ installed $("$dir/kubewarp" version) to $dir/kubewarp"
-case ":$PATH:" in
-  *":$dir:"*) ;;
-  *) echo "  note: $dir is not in PATH; add it to your shell profile" ;;
-esac
-echo "  next: kubewarp setup"
+
+# kubewarp may not be in PATH yet, so call it (and tell the user to call it) by its path.
+# exec: setup looks at its parent process to see which shell you use, which must be your
+# shell and not this script. stdin is the script itself under curl | bash, hence /dev/tty.
+if [ -z "$no_setup" ] && [ -t 2 ] && { : </dev/tty; } 2>/dev/null &&
+  "$dir/kubewarp" setup --first-run --help >/dev/null 2>&1; then
+  rm -rf "$tmp"
+  exec "$dir/kubewarp" setup --first-run </dev/tty
+fi
+echo "  next: $dir/kubewarp setup"

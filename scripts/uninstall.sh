@@ -2,7 +2,8 @@
 # Remove kubewarp.
 #
 #   uninstall.sh            remove the binary; undo shell and MCP setup via `kubewarp setup --remove`
-#   uninstall.sh --purge    also delete config (~/.config/kubewarp) and cache (~/.cache/kubewarp)
+#   uninstall.sh --purge    also delete config, cache and state (~/.config, ~/.cache and
+#                           ~/.local/state, each /kubewarp)
 #
 # Kube config files (~/.kube/config.*) are never touched.
 #
@@ -33,7 +34,7 @@ done
 bin="$dir/kubewarp"
 if [ -x "$bin" ]; then
   # Shell integration and MCP entries are owned by the binary, so it removes them itself.
-  if "$bin" setup --remove 2>/dev/null; then
+  if "$bin" setup --remove --yes 2>/dev/null; then
     echo "✓ removed shell integration and MCP entries"
   else
     echo "  note: this kubewarp version cannot undo its setup; remove the 'kubewarp init' line" \
@@ -46,6 +47,7 @@ else
 fi
 
 if [ "$purge" = 1 ]; then
-  rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/kubewarp" "${XDG_CACHE_HOME:-$HOME/.cache}/kubewarp"
-  echo "✓ removed config and cache"
+  rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/kubewarp" "${XDG_CACHE_HOME:-$HOME/.cache}/kubewarp" \
+    "${XDG_STATE_HOME:-$HOME/.local/state}/kubewarp"
+  echo "✓ removed config, cache and state"
 fi

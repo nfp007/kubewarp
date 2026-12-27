@@ -29,6 +29,8 @@ type fixture struct {
 	state       string // fake oc/kubectl state dir
 	stdin       string // answers to setup questions
 	interactive bool
+	parent      string // shell kubewarp is started from
+	exe         string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -56,6 +58,8 @@ func (f *fixture) run(args ...string) int {
 		Environ:     f.h.Environ(),
 		Stdin:       strings.NewReader(f.stdin),
 		Interactive: f.interactive,
+		ParentShell: func() string { return f.parent },
+		Exe:         f.exe,
 		Stdout:      &f.stdout,
 		Stderr:      &f.stderr,
 		GOOS:        "linux",

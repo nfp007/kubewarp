@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -21,7 +23,6 @@ import (
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/menu"
 	"github.com/nfp007/kubewarp/internal/paths"
-	"github.com/nfp007/kubewarp/internal/setup"
 	"github.com/nfp007/kubewarp/internal/shell"
 	"github.com/nfp007/kubewarp/internal/status"
 	"github.com/nfp007/kubewarp/internal/tools"
@@ -49,6 +50,10 @@ type Env struct {
 	Diag *diagnose.Diagnoser
 	// Interactive is true when stdin is a terminal, so questions can be asked.
 	Interactive bool
+	// ParentShell is the shell kubewarp was started from ("" = unknown).
+	ParentShell func() string
+	// Exe is the path kubewarp was started by ("" = unknown).
+	Exe string
 }
 
 // OSEnv returns the real process environment.
@@ -56,8 +61,23 @@ func OSEnv() Env {
 	return Env{
 		Environ: os.Environ(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		RunMenu: menu.Run, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
-		Interactive: term.IsTerminal(int(os.Stdin.Fd())),
+		Interactive: term.IsTerminal(int(os.Stdin.Fd())), ParentShell: shell.Parent, Exe: exePath(),
 	}
+}
+
+// exePath returns the path kubewarp was called by, typed or found in PATH: os.Executable
+// resolves symlinks on Linux.
+func exePath() string {
+	if p, err := exec.LookPath(os.Args[0]); err == nil {
+		if p, err = filepath.Abs(p); err == nil {
+			return p
+		}
+	}
+	p, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return p
 }
 
 // Getenv returns the value of key in the environment.
@@ -110,8 +130,7 @@ func newRoot(env Env) *cobra.Command {
 		// First run in a terminal: offer the shell setup.
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if env.Interactive && needsSetup(env) {
-				fmt.Fprintln(env.Stderr, "kubewarp is not set up in any shell yet.")
-				return runSetup(env, setupFlags{opts: setup.Options{Name: shell.DefaultFn}})
+				return firstRun(env)
 			}
 			return cmd.Help()
 		},
@@ -130,6 +149,8 @@ func newRoot(env Env) *cobra.Command {
 		doctorCmd(env),
 		shellCmd(env),
 		setupCmd(env),
+		updateCmd(env),
+		uninstallCmd(env),
 		promptCmd(env),
 		configCmd(env),
 	)

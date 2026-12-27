@@ -238,6 +238,10 @@ func doctorCmd(env Env) *cobra.Command {
 				}
 			}
 
+			if _, ok := tools.LookPath("kubewarp", env.Getenv("PATH")); !ok && env.Exe != "" {
+				fmt.Fprintf(w, "✗ PATH     kubewarp is not in PATH: run %s setup\n", tilde(env, env.Exe))
+				fail = true
+			}
 			senv := setupEnv(env)
 			for _, t := range setup.Detect(senv) {
 				st, err := setup.Status(t, setup.Options{})

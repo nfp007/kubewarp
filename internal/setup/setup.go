@@ -50,6 +50,54 @@ type Options struct {
 	// the right.
 	Prompt      string
 	PromptRight bool
+	// Path is a directory the block adds to PATH when it is missing there, as PathText
+	// writes it ("" = PATH is left alone).
+	Path string
+}
+
+// PathText returns dir as the startup file writes it, with the home directory as $HOME.
+// ok = false: dir cannot be written safely (or cannot be in PATH at all).
+func PathText(env Env, dir string) (text string, ok bool) {
+	prefix := ""
+	if h := home(env); h != "" && (dir == h || strings.HasPrefix(dir, h+"/")) {
+		prefix, dir = "$HOME", dir[len(h):]
+	}
+	if prefix == "" && !filepath.IsAbs(dir) || strings.ContainsAny(dir, "\"$`\\:!\n") {
+		return "", false
+	}
+	return prefix + dir, true
+}
+
+// Around the directory in the line that adds it to PATH; Installed reads it back.
+const (
+	fishPathStart, fishPathEnd = `; or set -gx PATH "`, `" $PATH`
+	rcPathStart, rcPathEnd     = `  *) export PATH="`, `:$PATH" ;;`
+)
+
+func pathLines(sh, dir string) string {
+	switch {
+	case dir == "":
+		return ""
+	case sh == "fish":
+		return `contains -- "` + dir + `" $PATH` + fishPathStart + dir + fishPathEnd + "\n"
+	}
+	return "case \":$PATH:\" in\n  *\":" + dir + ":\"*) ;;\n" + rcPathStart + dir + rcPathEnd + "\nesac\n"
+}
+
+func parsePath(sh string, data []byte) string {
+	start, end := rcPathStart, rcPathEnd
+	if sh == "fish" {
+		start, end = fishPathStart, fishPathEnd
+	}
+	_, rest, ok := strings.Cut(string(data), start)
+	if !ok {
+		return ""
+	}
+	dir, _, ok := strings.Cut(rest, end)
+	if !ok {
+		return ""
+	}
+	return dir
 }
 
 func (o Options) initArgs(sh string) string {
@@ -121,15 +169,15 @@ func Detect(env Env) []Target {
 func Snippet(sh string, o Options) string {
 	if sh == "fish" {
 		return fmt.Sprintf(`# kubewarp shell integration, written by kubewarp setup (remove: kubewarp setup --remove)
-if status is-interactive; and command -q kubewarp
+%sif status is-interactive; and command -q kubewarp
     kubewarp %s | source
 end
-`, o.initArgs(sh))
+`, pathLines(sh, o.Path), o.initArgs(sh))
 	}
-	return fmt.Sprintf(`if command -v kubewarp >/dev/null 2>&1; then
+	return fmt.Sprintf(`%sif command -v kubewarp >/dev/null 2>&1; then
   eval "$(kubewarp %s)"
 fi
-`, o.initArgs(sh))
+`, pathLines(sh, o.Path), o.initArgs(sh))
 }
 
 // State of a target.
@@ -180,7 +228,7 @@ func Installed(t Target) (o Options, ok bool) {
 		if !found {
 			continue
 		}
-		o.Name = shell.DefaultFn
+		o.Name, o.Path = shell.DefaultFn, parsePath(t.Shell, data)
 		f := strings.FieldsFunc(rest, func(r rune) bool { return strings.ContainsRune(" \t\n)\"|", r) })
 		for i := range f {
 			switch {
@@ -214,6 +262,9 @@ func (o Options) Describe() string {
 		if o.PromptRight {
 			out += " + context right"
 		}
+	}
+	if o.Path != "" {
+		out += ", adds " + o.Path + " to PATH"
 	}
 	return out
 }

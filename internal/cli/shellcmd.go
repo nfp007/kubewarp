@@ -74,6 +74,8 @@ var ksHelp = [][2]string{
 	{"doctor", "check the setup (config, oc, kubectl)"},
 	{"manage", "add, rename, recolour, reorder, delete clusters"},
 	{"new [name]", "create a cluster (browser login for OpenShift)"},
+	{"update", "update kubewarp to the latest release"},
+	{"uninstall", "remove kubewarp and its shell setup"},
 }
 
 func shellHelp(fn string) string {
@@ -97,7 +99,7 @@ func fnName(env Env) string {
 	return shell.DefaultFn
 }
 
-var ksSubcommands = []string{"list", "ls", "import", "check", "login", "doctor", "version"}
+var ksSubcommands = []string{"list", "ls", "import", "check", "login", "doctor", "version", "update", "uninstall"}
 
 func joinBar(s []string) string {
 	out := ""

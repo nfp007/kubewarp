@@ -179,6 +179,7 @@ func TestInstalledPrompt(t *testing.T) {
 		{Name: "kw", Prompt: "arrow", PromptRight: true},
 		{Name: "k", NoGuard: true, Prompt: "none"},
 		{Name: "kw"},
+		{Name: "kw", Prompt: "plain", Path: "$HOME/.local/bin"},
 	} {
 		for _, sh := range []string{"fish", "zsh", "bash"} {
 			tg := Target{Shell: sh, File: filepath.Join(dir, sh+"rc")}
@@ -198,5 +199,23 @@ func TestInstalledPrompt(t *testing.T) {
 	}
 	if got := (Options{Name: "kw"}).Describe(); got != "function kw, guard on" {
 		t.Errorf("Describe = %q", got)
+	}
+}
+
+func TestPathText(t *testing.T) {
+	env := testEnv(t, map[string]string{"HOME": "/home/me"})
+	for dir, want := range map[string]string{
+		"/home/me/.local/bin": "$HOME/.local/bin",
+		"/home/me":            "$HOME",
+		"/home/meg/bin":       "/home/meg/bin",
+		"/opt/my tools/bin":   "/opt/my tools/bin",
+		"/opt/$(id)":          "",
+		"/opt/a:b":            "",
+		"/opt/a\"b":           "",
+		"bin":                 "",
+	} {
+		if got, ok := PathText(env, dir); got != want || ok != (want != "") {
+			t.Errorf("%s: %q %v, want %q", dir, got, ok, want)
+		}
 	}
 }
