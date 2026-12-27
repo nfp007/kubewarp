@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/logo.png" alt="kubewarp logo" width="200">
+  <img src="docs/images/banner.png" alt="kubewarp: switch between Kubernetes and OpenShift clusters from one menu, with login status at a glance" width="800">
 </p>
 
 # kubewarp
