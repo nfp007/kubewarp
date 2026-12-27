@@ -149,10 +149,14 @@ func TestCertificateInsecure(t *testing.T) {
 	if c := f.chk.Certificate(ctx, cl); len(c.Actions) != 0 || !strings.Contains(c.Problem, "certificate checks are off") {
 		t.Errorf("insecure, not trusted by the system: %+v", c)
 	}
-	// Set by someone else (oc's prompt): kubewarp does not offer to undo it.
-	f.chk.SystemRoots = poolOf(api, oauth)
+	// Set by someone else (oc's prompt, an edit): offered as well once the system
+	// trusts the servers, never before.
 	if c := f.chk.Certificate(ctx, prod); len(c.Actions) != 0 {
-		t.Errorf("insecure set by others: %+v", c)
+		t.Errorf("insecure set by others, not trusted by the system: %+v", c)
+	}
+	f.chk.SystemRoots = poolOf(api, oauth)
+	if c := f.chk.Certificate(ctx, prod); !slices.Equal(c.Actions, []string{ActionSecure}) {
+		t.Errorf("insecure set by others, trusted by the system: %+v", c)
 	}
 	c := f.chk.Certificate(ctx, cl)
 	if !slices.Equal(c.Actions, []string{ActionSecure}) {

@@ -64,9 +64,6 @@ func (c *Checker) Certificate(ctx context.Context, cl config.Cluster) Cert {
 	if info.CAInvalid {
 		return Cert{Problem: "certificate-authority-data in the kubeconfig is not valid base64"}
 	}
-	if info.Insecure && !cl.Insecure {
-		return Cert{Problem: "certificate checks are off (insecure-skip-tls-verify, not set by kubewarp)"}
-	}
 	var out Cert
 	api := c.peer(ctx, "API server", info.Server, info.TLSServerName)
 	out.Peers = append(out.Peers, api)
@@ -139,7 +136,9 @@ func (c *Checker) Certificate(ctx context.Context, cl config.Cluster) Cert {
 	insecureOK := info.CAFile == "" && len(own) == 0
 	switch {
 	case info.Insecure:
-		if cl.Insecure && baseTrustsAll {
+		// Whoever switched the checks off (kubewarp, oc's prompt, an edit): switching
+		// them on again is offered only when that cannot break the connection.
+		if baseTrustsAll {
 			out.Actions = []string{ActionSecure}
 		} else {
 			out.Problem = "certificate checks are off (insecure-skip-tls-verify)"

@@ -3,12 +3,16 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/nfp007/kubewarp/internal/status"
 
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/tlscert"
@@ -211,12 +215,12 @@ func TestUnlistedAndAdd(t *testing.T) {
 // untrustedFixture is an OpenShift cluster prod whose API and OAuth servers present
 // certificates the system does not trust; its old token is expired.
 func untrustedFixture(t *testing.T) *fixture {
-	f, _ := untrustedServers(t)
+	f, _, _ := untrustedServers(t)
 	return f
 }
 
-// untrustedServers is untrustedFixture that also returns the API server.
-func untrustedServers(t *testing.T) (*fixture, *httptest.Server) {
+// untrustedServers is untrustedFixture that also returns the API and OAuth servers.
+func untrustedServers(t *testing.T) (*fixture, *httptest.Server, *httptest.Server) {
 	t.Helper()
 	f := newFixture(t)
 	oauth := testutil.TLSServer(t)
@@ -233,7 +237,7 @@ func untrustedServers(t *testing.T) (*fixture, *httptest.Server) {
 		t.Fatal(err)
 	}
 	testutil.AllowLogin(t, f.state, "prod")
-	return f, api
+	return f, api, oauth
 }
 
 func TestUntrustedCertificate(t *testing.T) {
@@ -311,7 +315,7 @@ func TestUntrustedOAuthInsecure(t *testing.T) {
 // asks about the OAuth server's certificate before opening the browser; trusting
 // replaces the old entry with both certificates.
 func TestAcceptedAPIOnly(t *testing.T) {
-	f, api := untrustedServers(t)
+	f, api, _ := untrustedServers(t)
 	testutil.SetState(t, f.state, "prod", "untrusted") // expired once a CA is in the kubeconfig
 	testutil.UntrustedOAuth(t, f.state, "prod")
 	kc := filepath.Join(f.h.Dir, ".kube/config.prod")
@@ -341,6 +345,45 @@ func TestAcceptedAPIOnly(t *testing.T) {
 	info, err := kubeconfig.Read(kc)
 	if err != nil || strings.Count(string(info.CAData), "BEGIN CERTIFICATE") != 2 {
 		t.Errorf("want 2 certificates (API, OAuth), got %d: %v", strings.Count(string(info.CAData), "BEGIN CERTIFICATE"), err)
+	}
+}
+
+// TestSecureAgain: certificate checks were switched off outside kubewarp (oc's prompt),
+// the cached state says insecure, and the servers now have certificates the system
+// trusts. Switching the checks on again is offered, and the cached state is dropped so
+// the next switch does not show insecure for another minute.
+func TestSecureAgain(t *testing.T) {
+	f, api, oauth := untrustedServers(t)
+	p, err := paths.FromEnv(f.h.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kc := p.KubeConfig("prod")
+	if err := kubeconfig.SetInsecure(kc, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := status.Write(p.StatusDir(), "prod", status.Entry{State: status.Insecure, Checked: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	chk := newChecker(Env{Environ: f.h.Environ()}, p, config.New())
+	roots := x509.NewCertPool()
+	roots.AddCert(api.Certificate())
+	roots.AddCert(oauth.Certificate())
+	chk.SystemRoots = roots
+	read, resolve := certOps(newStore(p), chk)
+	ctx := context.Background()
+	pr := read(ctx, "prod")
+	if !slices.Equal(pr.Actions, []string{check.ActionSecure}) {
+		t.Fatalf("prompt %+v", pr)
+	}
+	if err := resolve(ctx, "prod", check.ActionSecure, pr.ID); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := kubeconfig.Read(kc); err != nil || info.Insecure {
+		t.Errorf("still insecure: %+v %v", info, err)
+	}
+	if e, ok := status.Read(p.StatusDir(), "prod"); ok {
+		t.Errorf("cached state kept: %+v", e)
 	}
 }
 

@@ -142,9 +142,9 @@ func runLogin(ctx context.Context, env Env, p paths.Paths, cfg *config.Config, c
 		return ExitError
 	}
 	printOutcome(env, cl, out)
-	// Untrusted: ask what to do. Certificate checks off (by kubewarp): offer to switch
-	// them on again once the system trusts the servers; otherwise say nothing.
-	insecure := out.Entry.State == status.Insecure && cl.Insecure
+	// Untrusted: ask what to do. Certificate checks off: offer to switch them on again
+	// once the system trusts the servers; otherwise say nothing.
+	insecure := out.Entry.State == status.Insecure
 	if (out.Entry.State == status.Untrusted || insecure) && env.Interactive {
 		next, changed := resolveCert(ctx, env, newStore(p), chk, cl, insecure)
 		if !changed {

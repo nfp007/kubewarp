@@ -13,6 +13,7 @@ import (
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/manage"
 	"github.com/nfp007/kubewarp/internal/menu"
+	"github.com/nfp007/kubewarp/internal/status"
 )
 
 // applyCert carries out action for cl with the certificates the user was shown and
@@ -54,6 +55,9 @@ func applyCert(ctx context.Context, store manage.Store, chk *check.Checker, cl c
 		}
 		return cl, err
 	}
+	// The cached state (trusted, insecure, …) describes the old settings and would be
+	// shown, and trusted, for up to a minute: the next switch checks again.
+	_ = status.Remove(chk.Paths.StatusDir(), cl.Name)
 	return next, nil
 }
 
