@@ -1,0 +1,14 @@
+# Optional pre-commit checks: `lefthook install` once per clone.
+# Personal extra checks go in lefthook-local.yml (gitignored).
+pre-commit:
+  parallel: true
+  jobs:
+    - name: gofumpt
+      glob: "*.go"
+      run: gofumpt -l {staged_files} | (! grep .)
+    - name: golangci-lint
+      glob: "*.go"
+      run: golangci-lint run --new-from-rev HEAD
+    - name: shellcheck
+      glob: "scripts/*.sh"
+      run: shellcheck {staged_files}

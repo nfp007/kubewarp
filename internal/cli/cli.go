@@ -1,0 +1,225 @@
+// Package cli wires kubewarp's commands.
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
+	"github.com/nfp007/kubewarp/internal/check"
+	"github.com/nfp007/kubewarp/internal/config"
+	"github.com/nfp007/kubewarp/internal/diagnose"
+	"github.com/nfp007/kubewarp/internal/fsutil"
+	"github.com/nfp007/kubewarp/internal/kubeconfig"
+	"github.com/nfp007/kubewarp/internal/menu"
+	"github.com/nfp007/kubewarp/internal/paths"
+	"github.com/nfp007/kubewarp/internal/setup"
+	"github.com/nfp007/kubewarp/internal/shell"
+	"github.com/nfp007/kubewarp/internal/status"
+	"github.com/nfp007/kubewarp/internal/tools"
+	"github.com/nfp007/kubewarp/internal/version"
+)
+
+// Exit codes (ADR 0001).
+const (
+	ExitOK          = 0
+	ExitError       = 1
+	ExitUnreachable = 2
+	ExitUsage       = 3
+)
+
+// Env is everything the commands take from the process, replaceable in tests.
+type Env struct {
+	Environ []string // KEY=value
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Stderr  io.Writer
+	RunMenu func(menu.Model) (menu.Result, error)
+	GOOS    string
+	GOARCH  string
+	// Diag overrides the diagnoser (tests); nil = real network checks.
+	Diag *diagnose.Diagnoser
+	// Interactive is true when stdin is a terminal, so questions can be asked.
+	Interactive bool
+}
+
+// OSEnv returns the real process environment.
+func OSEnv() Env {
+	return Env{
+		Environ: os.Environ(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+		RunMenu: menu.Run, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
+		Interactive: term.IsTerminal(int(os.Stdin.Fd())),
+	}
+}
+
+// Getenv returns the value of key in the environment.
+func (e Env) Getenv(key string) string {
+	for _, kv := range e.Environ {
+		if v, ok := strings.CutPrefix(kv, key+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+type usageError struct{ error }
+
+func usagef(format string, a ...any) error { return usageError{fmt.Errorf(format, a...)} }
+
+// exitError ends the command with a code; its message was already printed.
+type exitError struct{ code int }
+
+func (e exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
+
+// Run executes kubewarp with args and returns the exit code.
+func Run(args []string, env Env) int {
+	root := newRoot(env)
+	root.SetArgs(args)
+	err := root.Execute()
+	if err == nil {
+		return ExitOK
+	}
+	var ee exitError
+	if errors.As(err, &ee) {
+		return ee.code
+	}
+	fmt.Fprintln(env.Stderr, "kubewarp:", err)
+	var ue usageError
+	if errors.As(err, &ue) || strings.HasPrefix(err.Error(), "unknown command") ||
+		strings.HasPrefix(err.Error(), "unknown flag") || strings.Contains(err.Error(), "arg(s)") {
+		return ExitUsage
+	}
+	return ExitError
+}
+
+func newRoot(env Env) *cobra.Command {
+	root := &cobra.Command{
+		Use:           "kubewarp",
+		Short:         "Switch kube configs and keep their logins fresh",
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		Version:       version.String(),
+		// First run in a terminal: offer the shell setup.
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if env.Interactive && needsSetup(env) {
+				fmt.Fprintln(env.Stderr, "kubewarp is not set up in any shell yet.")
+				return runSetup(env, setupFlags{opts: setup.Options{Name: shell.DefaultFn}})
+			}
+			return cmd.Help()
+		},
+	}
+	root.SetOut(env.Stdout)
+	root.SetErr(env.Stderr)
+	root.SetVersionTemplate("{{.Version}}\n")
+	root.CompletionOptions.HiddenDefaultCmd = true
+	root.AddCommand(
+		versionCmd(env),
+		initCmd(env),
+		importCmd(env),
+		listCmd(env),
+		checkCmd(env),
+		loginCmd(env),
+		doctorCmd(env),
+		shellCmd(env),
+		setupCmd(env),
+		promptCmd(env),
+		configCmd(env),
+	)
+	return root
+}
+
+func versionCmd(env Env) *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print the version",
+		Args:  cobra.NoArgs,
+		Run: func(*cobra.Command, []string) {
+			fmt.Fprintln(env.Stdout, version.String())
+		},
+	}
+}
+
+func ensureNone(p paths.Paths) error {
+	if data, err := os.ReadFile(p.NoneFile()); err == nil && string(data) == kubeconfig.None {
+		return nil
+	}
+	return fsutil.WriteAtomic(p.NoneFile(), []byte(kubeconfig.None), 0o444)
+}
+
+func load(env Env) (paths.Paths, *config.Config, error) {
+	p, err := paths.FromEnv(env.Getenv)
+	if err != nil {
+		return p, nil, err
+	}
+	cfg, _, err := config.Load(p.ConfigFile())
+	return p, cfg, err
+}
+
+func newChecker(env Env, p paths.Paths, cfg *config.Config) *check.Checker {
+	diag := env.Diag
+	if diag == nil {
+		tsh, _ := tools.LookPath("tsh", env.Getenv("PATH"))
+		diag = diagnose.New(cfg.Diagnostics.ProbeURL, cfg.Diagnostics.Teleport, tsh)
+	}
+	return check.New(p, env.Environ, diag)
+}
+
+// current returns the selected cluster: the one whose kubeconfig KUBECONFIG points at.
+func current(env Env, p paths.Paths, cfg *config.Config) string {
+	kc := env.Getenv("KUBECONFIG")
+	for _, cl := range cfg.Clusters {
+		if kc == p.KubeConfig(cl.Name) {
+			return cl.Name
+		}
+	}
+	return ""
+}
+
+// timeNow is replaceable in tests.
+var timeNow = time.Now
+
+func buildRows(p paths.Paths, cfg *config.Config) []menu.Row {
+	out := make([]menu.Row, 0, len(cfg.Clusters))
+	for _, cl := range cfg.Clusters {
+		r := menu.Row{Name: cl.Name, Color: cl.ColorOf(), Type: cl.Type, Stale: true}
+		info, err := kubeconfig.Read(p.KubeConfig(cl.Name))
+		if err == nil {
+			r.Server = info.Server
+		}
+		if e, ok := status.Read(p.StatusDir(), cl.Name); ok {
+			r.State, r.Detail = e.State, e.Detail
+			r.Stale = check.Stale(e, ok, timeNow())
+		}
+		if err != nil {
+			r.State, r.Detail, r.Stale = status.Broken, err.Error(), false
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// missingTools returns the tools needed by cfg's cluster types that are not in PATH.
+func missingTools(env Env, cfg *config.Config) []string {
+	var need []string
+	for _, cl := range cfg.Clusters {
+		t := check.Tool(cl.Type)
+		if !slices.Contains(need, t) {
+			need = append(need, t)
+		}
+	}
+	var missing []string
+	for _, t := range need {
+		if _, ok := tools.LookPath(t, env.Getenv("PATH")); !ok {
+			missing = append(missing, t)
+		}
+	}
+	return missing
+}

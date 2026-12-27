@@ -1,0 +1,213 @@
+package manage
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nfp007/kubewarp/internal/config"
+	"github.com/nfp007/kubewarp/internal/paths"
+	"github.com/nfp007/kubewarp/internal/status"
+	"github.com/nfp007/kubewarp/internal/testutil"
+)
+
+func newStore(t *testing.T, names ...string) (Store, *testutil.Home) {
+	t.Helper()
+	h := testutil.NewHome(t)
+	p, err := paths.FromEnv(h.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.New()
+	for _, n := range names {
+		h.Write(t, ".kube/config."+n, testutil.KubeConfig("https://api."+n+".example.com:6443"))
+		cfg.Clusters = append(cfg.Clusters, config.Cluster{Name: n, Type: config.TypeOpenShift})
+	}
+	if err := cfg.Save(p.ConfigFile()); err != nil {
+		t.Fatal(err)
+	}
+	return Store{Paths: p, Reserved: []string{"none", "list"}}, h
+}
+
+func names(t *testing.T, s Store) string {
+	t.Helper()
+	cfg, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, c := range cfg.Clusters {
+		out = append(out, c.Name)
+	}
+	return strings.Join(out, ",")
+}
+
+func TestTypeColorMove(t *testing.T) {
+	s, _ := newStore(t, "prod", "stage", "dev")
+	if err := s.SetType("dev", config.TypeKubernetes); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetColor("dev", "green"); err != nil {
+		t.Fatal(err)
+	}
+	if s.SetType("dev", "k3s") == nil || s.SetColor("dev", "pink") == nil || s.SetColor("nope", "red") == nil {
+		t.Error("invalid values accepted")
+	}
+	cfg, _ := s.Load()
+	if c, _ := cfg.Find("dev"); c.Type != config.TypeKubernetes || c.Color != "green" {
+		t.Errorf("dev = %+v", c)
+	}
+	for _, step := range []struct {
+		name  string
+		delta int
+		want  string
+	}{
+		{"dev", -1, "prod,dev,stage"},
+		{"dev", -1, "dev,prod,stage"},
+		{"dev", -1, "dev,prod,stage"}, // top: no change
+		{"stage", 1, "dev,prod,stage"},
+		{"prod", 1, "dev,stage,prod"},
+	} {
+		if err := s.Move(step.name, step.delta); err != nil {
+			t.Fatal(err)
+		}
+		if got := names(t, s); got != step.want {
+			t.Errorf("move %s %+d: %s, want %s", step.name, step.delta, got, step.want)
+		}
+	}
+}
+
+func TestRename(t *testing.T) {
+	s, h := newStore(t, "prod", "stage")
+	if err := status.Write(s.Paths.StatusDir(), "stage", status.Entry{State: "valid", Checked: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	// stage is a symlink: the link is renamed, its target stays.
+	target := h.Write(t, "elsewhere/stage.yaml", testutil.KubeConfig("https://api.stage.example.com:6443"))
+	if err := os.Remove(s.Paths.KubeConfig("stage")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, s.Paths.KubeConfig("stage")); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"prod", "none", "list", "a/b", ""} {
+		if err := s.Rename("stage", bad); err == nil {
+			t.Errorf("rename to %q accepted", bad)
+		}
+	}
+	if err := s.Rename("stage", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, s); got != "prod,test" {
+		t.Errorf("names %s", got)
+	}
+	if l, err := os.Readlink(s.Paths.KubeConfig("test")); err != nil || l != target {
+		t.Errorf("link: %q %v", l, err)
+	}
+	if _, err := os.Lstat(s.Paths.KubeConfig("stage")); err == nil {
+		t.Error("old file still there")
+	}
+	if _, ok := status.Read(s.Paths.StatusDir(), "test"); !ok {
+		t.Error("status not moved")
+	}
+	if _, ok := status.Read(s.Paths.StatusDir(), "stage"); ok {
+		t.Error("old status kept")
+	}
+
+	// A dangling symlink with the new name blocks the rename.
+	if err := os.Symlink("/nonexistent", s.Paths.KubeConfig("ghost")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rename("prod", "ghost"); err == nil {
+		t.Error("rename over a dangling symlink accepted")
+	}
+	// A failing save moves the file back.
+	if err := os.WriteFile(s.Paths.ConfigFile(), []byte("version: 99\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rename("prod", "prod2"); err == nil {
+		t.Error("rename with broken config accepted")
+	}
+	if _, err := os.Stat(s.Paths.KubeConfig("prod")); err != nil {
+		t.Error("prod not moved back")
+	}
+}
+
+func TestDeleteKeepsLinkTarget(t *testing.T) {
+	s, h := newStore(t, "prod", "stage")
+	target := h.Write(t, "elsewhere/stage.yaml", testutil.KubeConfig("https://api.stage.example.com:6443"))
+	if err := os.Remove(s.Paths.KubeConfig("stage")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, s.Paths.KubeConfig("stage")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete("stage"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Error("link target deleted")
+	}
+	if _, err := os.Lstat(s.Paths.KubeConfig("stage")); err == nil {
+		t.Error("link kept")
+	}
+	if got := names(t, s); got != "prod" {
+		t.Errorf("names %s", got)
+	}
+	if err := s.Delete("stage"); err == nil {
+		t.Error("second delete succeeded")
+	}
+}
+
+func TestRelinkAndDetails(t *testing.T) {
+	s, h := newStore(t, "prod")
+	if s.Relink("prod", "/x") == nil {
+		t.Error("relink of a regular file accepted")
+	}
+	p := s.Paths.KubeConfig("prod")
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(h.Dir, "gone.yaml"), p); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Details("prod")
+	if err != nil || !d.Dangling || d.InfoErr == nil || d.Order != 1 || d.Of != 1 || d.Color != config.DefaultColor {
+		t.Fatalf("details %+v %v", d, err)
+	}
+	target := h.Write(t, "new.yaml", testutil.KubeConfig("https://api.prod.example.com:6443"))
+	if err := s.Relink("prod", target); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = s.Details("prod")
+	if d.Dangling || d.LinkTarget != target || d.Info.Server != "https://api.prod.example.com:6443" {
+		t.Errorf("after relink %+v", d)
+	}
+}
+
+func TestCreateAndAdd(t *testing.T) {
+	s, _ := newStore(t, "prod")
+	if err := s.Add(config.Cluster{Name: "lab", Type: config.TypeKubernetes}); err == nil {
+		t.Error("add without a file accepted")
+	}
+	if err := s.CreateFile("lab", []byte(Template)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateFile("lab", []byte(Template)); err == nil {
+		t.Error("CreateFile replaced a file")
+	}
+	if fi, _ := os.Stat(s.Paths.KubeConfig("lab")); fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", fi.Mode().Perm())
+	}
+	if err := s.Add(config.Cluster{Name: "lab", Type: config.TypeKubernetes, Color: "cyan"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, s); got != "prod,lab" {
+		t.Errorf("names %s", got)
+	}
+	if err := s.CheckNewName("lab"); err == nil {
+		t.Error("existing name accepted")
+	}
+}

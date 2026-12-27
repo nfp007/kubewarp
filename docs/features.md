@@ -1,0 +1,120 @@
+# Features
+
+kubewarp keeps one kubeconfig per cluster and lets you switch between them from a menu,
+with each cluster's login status shown and refreshed live.
+
+Status: **planned** = designed, not built · **in progress** · **done**.
+
+## Switching
+
+| Feature | What you get | Status |
+|---|---|---|
+| Switch menu | `kw` opens a menu of your clusters in a box: key legend, column headers, `[1]`–`[9]` numbers, name in its colour, status, type, API server. Enter switches. Scrolls when the terminal is too low. | done (status from cache; checks: see below) |
+| Number keys | `1`–`9` switch to the first nine clusters directly. | done |
+| Direct switch | `kw <name>` switches without the menu. | done |
+| No cluster | `n` in the menu, or `kw none`, unselects. New shells start with no cluster selected, so `kubectl` cannot hit a forgotten cluster. | done |
+| Current marker | The selected cluster is marked at the start (`▶`) and end (`◀ current`) of its row. | done |
+| Search | `/` filters clusters by name as you type; Enter keeps the filter, Esc clears it. | done |
+| Prompt segment | `kubewarp prompt`: the selected cluster's name in its colour (`--style arrow` as a Powerline block, `--context` adds the kubeconfig context, `--fields` for theme segments), for fish, bash, zsh and starship. | done |
+| Prompt in setup | `kubewarp setup` asks for a prompt style (plain, arrow, none) and the context on the right; `kubewarp init` wraps the existing prompt (no prompt file is edited), keeps its exit status, joins arrows with oh-my-fish themes. Arrow: font check with links and an install command; no fonts installed. Powerlevel10k: no hook, a snippet in the docs. | done |
+| oc / kubectl guard | While no cluster is selected, `oc` and `kubectl` refuse to run (help, completion, `version --client`, `--kubeconfig` stay allowed). `oc login` / `logout` drop the cached status. `--no-guard` turns it off. | done |
+
+## Login and status
+
+| Feature | What you get | Status |
+|---|---|---|
+| Status column | `valid`, `expired`, `reachable`, `trusted`, `insecure`, `untrusted`, `unreachable`, `broken` per cluster; the highlighted row shows why. | done |
+| Untrusted server certificate | A check, or an `oc login`, that fails on a server certificate (x509) shows `untrusted`, not `unreachable`, and never starts a login (oc would offer to switch certificate checks off). Enter on the row, or `kw <name>` / Test in a terminal, shows the certificates of the API server and, on OpenShift, of the OAuth server that `oc login -w` gets its token from (found through `/.well-known/oauth-authorization-server`, without credentials): subject, issuer, validity, SHA-256, state. Choices: **trust these certificates** (added to `certificate-authority-data`, fingerprints recorded as `trusted:` in the config; the row shows `trusted`), **allow insecure connections** (`insecure-skip-tls-verify: true`, recorded as `insecure: true`; the row shows `insecure` in red), or switch without changing anything. Trust is offered only when no trusted CA signed a certificate (not for an expired one, a wrong host name, a CA file or a `proxy-url`); insecure only when the kubeconfig has no CA of its own. When the servers change their certificates, the cluster is `untrusted` again. Once the system's CAs trust the servers, the dialog offers to remove the accepted certificates or to switch checks on again; kubewarp only undoes what it did itself. Reading the certificates sends nothing but TLS handshakes and that one request. | done |
+| Live refresh | The menu opens instantly from cached status; stale rows show `⟳` and update as checks finish. | done |
+| Login on switch | Switching to an OpenShift cluster with an expired token opens the browser login (`oc login -w`). | done |
+| Re-login all expired | `r` in the menu starts the browser logins for every expired cluster at once; results appear as each finishes; quitting the menu cancels them. A login that needs an answer (oc's untrusted-certificate prompt) is rerun with the terminal handed over, then the menu returns. | done |
+| Diagnosis | When a cluster is unreachable, kubewarp says why: no network, local endpoint down, DNS, or Teleport VNet state (optional, `diagnostics.teleport`). Reports only; never logs in to Teleport. | done |
+| `kw check` | Check all (or named) clusters now and print the result. | done |
+| `kw login` | Check the current cluster and log in if needed; `--nodes` lists nodes after; `--timeout` for scripts and hooks. Exit codes 0 / 1 / 2 / 3. | done |
+
+## Requirements
+
+kubewarp calls the official clients, so every login method they support (tokens, exec
+plugins) works:
+
+| Tool | Needed for |
+|---|---|
+| `oc` | OpenShift clusters: status check (`oc whoami`) and browser login (`oc login -w`) |
+| `kubectl` | Kubernetes clusters: status check (`kubectl get --raw /version`) |
+
+`kubewarp doctor` shows what is missing and how to install it for your OS and CPU; the menu
+warns at the top when a needed tool is missing.
+
+| Feature | What you get | Status |
+|---|---|---|
+| `kubewarp doctor` | Checks config, `oc`, `kubectl`, `tsh` (with Teleport diagnosis) and the shell integration; prints install commands for missing tools. | done |
+
+## Managing clusters
+
+| Feature | What you get | Status |
+|---|---|---|
+| Manage menu | `e` in the menu or `kw manage`: test / login (with node list), type, colour, API server URL, rename, edit raw (`$VISUAL` / `$EDITOR`), delete, reorder (`k` / `j`), re-login expired (`l`). A detail pane shows file, status, server, user, context and order (from files and cache only). Renaming or deleting the selected cluster updates the shell. | done |
+| Create | `kw new [name]`, `n` in the manage menu, or the menu on an empty list: name, type, colour; OpenShift: API URL, then the browser login (`oc login -w`) writes the kubeconfig; k8s: copy a kubeconfig or fill in a template in the editor. | done |
+| Add existing files | `kw new` and `n` first list the `config.<name>` files in the kube dir that are not in the list (type guessed from the server URL, server or the reason a file cannot be added); picking one asks only the colour. `kw new <name>` of such a file adds it directly. The manage legend counts them: `[n] New (2 not added)`. | done |
+| Safe file changes | Delete removes only `config.<name>` (a symlink, never its target); rename and create never replace an existing file or dangling link; names of subcommands (`list`, `new`, …) are refused; a dangling symlink can be relinked. | done |
+| MCP entries | Create, rename, delete and type changes do not yet update the Claude MCP kubeconfig lists; that comes with the MCP phase. | planned |
+| Import | `kubewarp import` takes over an existing setup of `~/.kube/config.*` files, including type, colour and order from the predecessor tool's side files. | done |
+
+## AI assistants (MCP)
+
+| Feature | What you get | Status |
+|---|---|---|
+| MCP sync | Read-only MCP server over all OpenShift clusters, write-enabled server over an allowlist; kept in sync with your cluster list. | planned |
+| Re-login from AI sessions | An expired token during an AI session triggers the browser login and the call is retried (Claude Code hook first, any client later). | planned |
+| Cluster status for the assistant | `kubewarp_clusters` and `kubewarp_login` tools via the kubewarp MCP proxy. | planned |
+
+See [ADR 0002](adr/0002-mcp-integration.md).
+
+## Configuration and setup
+
+Example `config.yaml`:
+
+```yaml
+version: 1
+clusters:
+  - name: prod
+    type: openshift
+    color: red
+  - name: dev
+    type: kubernetes
+    color: green
+keys:
+  switch:            # menu
+    quit: [esc, q]   # action: keys (replaces the defaults)
+    none: []         # unbind
+diagnostics:
+  probeURL: https://1.1.1.1   # fetched to tell "no network" from "cluster down"
+  teleport: false             # check Teleport VNet and tsh session for VNet hosts
+```
+
+Switch menu actions (`keys.switch`): `up`, `down`, `switch`, `none`, `search`, `quit`,
+`relogin-expired`, `manage`, `jump-1` … `jump-9`.
+
+Manage menu actions (`keys.manage`): `up`, `down`, `open`, `test`, `type`, `color`,
+`server`, `rename`, `edit`, `delete`, `new`, `relogin-expired`, `move-up`, `move-down`,
+`search`, `back`, `quit`. As in the predecessor, `k` / `j` move the highlighted cluster
+here; the arrow keys navigate.
+
+| Feature | What you get | Status |
+|---|---|---|
+| Config file | `~/.config/kubewarp/config.yaml` for clusters and preferences; versioned schema. | done (clusters, keys) |
+| Key bindings | Every menu action can be bound to your own keys. | done (switch and manage menus) |
+| Config check | `kubewarp config check` (also run by `doctor`): unknown keys, invalid values, missing kubeconfigs, unknown key actions. Normal loading ignores unknown keys so an older kubewarp reads a newer config. | done |
+| Setup | `kubewarp setup` asks for the command name (default `kw`), detects fish, zsh and bash and asks per shell; offers the import; safe to re-run; `--yes` for scripts, `--remove` to undo. MCP registration follows with the MCP phase. | done (shells) |
+| Profiles | `kubewarp setup --profile <file or URL>` applies a team's shared cluster list and settings. | planned |
+| Shells | fish, bash, zsh via `kubewarp init <shell> [--name kw]`. | done (menu verified in fish and bash; all three shells by automated end-to-end tests) |
+| Completions | `kw <TAB>`: clusters with API server, `none`, subcommands; cluster names after `login`/`check`. `kubewarp <TAB>`: all commands and flags. fish, bash, zsh. | done |
+
+## Updates
+
+| Feature | What you get | Status |
+|---|---|---|
+| Update notice | One line when a newer release exists; checked at most daily, never slows you down. | planned |
+| `kubewarp update` | Download, verify and replace the binary, then migrate config and MCP entries. | planned |
+| Install script | `scripts/install.sh`: download, checksum check, install to `~/.local/bin`. | done |
+| Uninstall script | `scripts/uninstall.sh`, `--purge` removes config and cache. | done |

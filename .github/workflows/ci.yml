@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5.3.0
+      # The shell integration tests run fish, zsh and bash and skip a missing shell.
+      - name: Install fish and zsh
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y fish zsh
+      - name: Install fish
+        if: matrix.os == 'macos-latest'
+        run: brew install fish
+      - run: mise run lint
+      - run: mise run test
+      - run: mise run build
+      - run: mise run vuln
+        if: matrix.os == 'ubuntu-latest'
+      - name: Scan for secrets
+        if: matrix.os == 'ubuntu-latest'
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,308 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/nfp007/kubewarp/internal/check"
+	"github.com/nfp007/kubewarp/internal/config"
+	"github.com/nfp007/kubewarp/internal/importer"
+	"github.com/nfp007/kubewarp/internal/keymap"
+	"github.com/nfp007/kubewarp/internal/kubeconfig"
+	"github.com/nfp007/kubewarp/internal/manage"
+	"github.com/nfp007/kubewarp/internal/menu"
+	"github.com/nfp007/kubewarp/internal/paths"
+	"github.com/nfp007/kubewarp/internal/status"
+)
+
+// reservedNames cannot be cluster names: `kw <name>` would run the subcommand instead.
+func reservedNames() []string {
+	return append([]string{"none", "help", "manage", "new", "complete"}, ksSubcommands...)
+}
+
+func newStore(p paths.Paths) manage.Store {
+	return manage.Store{Paths: p, Reserved: reservedNames()}
+}
+
+// liveCluster returns the named cluster from the config as it is now on disk (the
+// manage screen may have changed it since the menu opened).
+func liveCluster(store manage.Store, name string) (config.Cluster, bool) {
+	cfg, err := store.Load()
+	if err != nil {
+		return config.Cluster{}, false
+	}
+	return cfg.Find(name)
+}
+
+// editorCmd returns the user's editor command: $VISUAL, $EDITOR, else vi.
+func editorCmd(env Env, file string) *exec.Cmd {
+	ed := env.Getenv("VISUAL")
+	if ed == "" {
+		ed = env.Getenv("EDITOR")
+	}
+	args := strings.Fields(ed)
+	if len(args) == 0 {
+		args = []string{"vi"}
+	}
+	cmd := exec.Command(args[0], append(args[1:], file)...) //nolint:gosec // the user's own editor
+	cmd.Env = env.Environ
+	return cmd
+}
+
+// runAttached runs cmd on the terminal the menu handed over.
+func runAttached(cmd *exec.Cmd, in io.Reader, out io.Writer) error {
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, out
+	return cmd.Run()
+}
+
+// expandHome replaces a leading ~/ with the home directory.
+func expandHome(env Env, p string) string {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		return filepath.Join(env.Getenv("HOME"), rest)
+	}
+	return p
+}
+
+// newManager returns the manage screen's operations on store.
+func newManager(env Env, p paths.Paths, store manage.Store, chk *check.Checker) *menu.Manager {
+	mcp := sync.OnceValue(func() map[string][]string { return mcpServers(env) })
+	termEnv := func(in io.Reader, out io.Writer) Env {
+		e := env
+		e.Stdin, e.Stdout, e.Stderr = in, out, out
+		return e
+	}
+	return &menu.Manager{
+		Rows: func() ([]menu.Row, error) {
+			cfg, err := store.Load()
+			if err != nil {
+				return nil, err
+			}
+			return buildRows(p, cfg), nil
+		},
+		Details: func(name string) (menu.Details, error) {
+			d, err := store.Details(name)
+			if err != nil {
+				return menu.Details{}, err
+			}
+			out := menu.Details{
+				File: d.File, LinkTarget: d.LinkTarget, Dangling: d.Dangling,
+				Type: d.Type, Color: d.Color, Order: d.Order, Of: d.Of,
+				Server: d.Info.Server, User: d.Info.User, Context: d.Info.Context, Contexts: d.Info.Contexts,
+			}
+			if servers := mcp(); servers != nil {
+				out.MCP = append([]string{}, servers[d.File]...) // empty, not nil: "none"
+			}
+			if d.HasStatus {
+				out.State, out.StateDetail, out.Checked = d.Status.State, d.Status.Detail, d.Status.Checked
+			}
+			if d.InfoErr != nil && !d.Dangling {
+				out.Problem = strings.TrimPrefix(d.InfoErr.Error(), d.File+": ")
+			}
+			return out, nil
+		},
+		CheckName: store.CheckNewName,
+		SetType:   store.SetType,
+		SetColor:  store.SetColor,
+		Server: func(name string) string {
+			info, _ := kubeconfig.Read(p.KubeConfig(name))
+			return info.Server
+		},
+		SetServer: store.SetServer,
+		Rename:    store.Rename,
+		Delete:    store.Delete,
+		Move:      store.Move,
+		Dangling:  store.Dangling,
+		Relink: func(name, target string) error {
+			return store.Relink(name, expandHome(env, target))
+		},
+		Unlisted: func() []menu.Unlisted { return unlisted(p, store) },
+		Add: func(name, typ, color string) error {
+			return store.Add(config.Cluster{Name: name, Type: typ, Color: color})
+		},
+		Test: func(ctx context.Context, name string, in io.Reader, out io.Writer) (string, string) {
+			cfg, err := store.Load()
+			if err != nil {
+				fmt.Fprintln(out, err)
+				return "", ""
+			}
+			cl, ok := cfg.Find(name)
+			if !ok {
+				return "", ""
+			}
+			te := termEnv(in, out)
+			if runLogin(ctx, te, p, cfg, cl) == check.CodeOK {
+				fmt.Fprintln(out)
+				showNodes(te, p, cl)
+			}
+			e, _ := status.Read(p.StatusDir(), name)
+			return e.State, e.Detail
+		},
+		Edit: func(_ context.Context, name string, in io.Reader, out io.Writer) error {
+			return runAttached(editorCmd(env, p.KubeConfig(name)), in, out)
+		},
+		Create: func(ctx context.Context, nc menu.NewCluster, in io.Reader, out io.Writer) error {
+			return createCluster(ctx, env, p, store, chk, nc, in, out)
+		},
+	}
+}
+
+// unlisted returns the kubeconfig files in the kube dir that the cluster list does not
+// have, with the server URL or the reason they cannot be added. Nothing on errors.
+func unlisted(p paths.Paths, store manage.Store) []menu.Unlisted {
+	cfg, err := store.Load()
+	if err != nil {
+		return nil
+	}
+	pend, err := importer.Pending(cfg, p.KubeDir)
+	if err != nil {
+		return nil
+	}
+	out := make([]menu.Unlisted, 0, len(pend))
+	for _, cl := range pend {
+		u := menu.Unlisted{Name: cl.Name, Type: cl.Type, Color: cl.Color}
+		file := p.KubeConfig(cl.Name)
+		info, err := kubeconfig.Read(file)
+		switch {
+		case slices.Contains(store.Reserved, cl.Name):
+			u.Problem = "the name is reserved for a command (rename the file)"
+		case err != nil:
+			u.Problem = strings.TrimPrefix(err.Error(), file+": ")
+		default:
+			u.Server = info.Server
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// mcpServers reads ~/.claude.json (read-only) and returns, per kubeconfig path, the MCP
+// servers whose KUBECONFIG lists it; nil when the file has no MCP servers or cannot be
+// read.
+func mcpServers(env Env) map[string][]string {
+	data, err := os.ReadFile(filepath.Join(env.Getenv("HOME"), ".claude.json"))
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		MCPServers map[string]struct {
+			Env map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if json.Unmarshal(data, &doc) != nil || len(doc.MCPServers) == 0 {
+		return nil
+	}
+	out := map[string][]string{}
+	for name, srv := range doc.MCPServers {
+		for f := range strings.SplitSeq(srv.Env["KUBECONFIG"], ":") {
+			if f != "" {
+				out[f] = append(out[f], name)
+			}
+		}
+	}
+	for f := range out {
+		slices.Sort(out[f])
+	}
+	return out
+}
+
+// createCluster writes the kubeconfig of a new cluster and adds it to the list. On
+// failure, a kubeconfig this run created is removed again.
+func createCluster(ctx context.Context, env Env, p paths.Paths, store manage.Store, chk *check.Checker,
+	nc menu.NewCluster, in io.Reader, out io.Writer,
+) (err error) {
+	if err := store.CheckNewName(nc.Name); err != nil {
+		return err
+	}
+	file := p.KubeConfig(nc.Name)
+	defer func() {
+		if err != nil {
+			if rerr := os.Remove(file); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+				err = fmt.Errorf("%w; removing %s failed: %w", err, file, rerr)
+			}
+		}
+	}()
+	switch {
+	case nc.Type == config.TypeOpenShift:
+		fmt.Fprintf(out, "%s: browser login to %s (oc login -w)\n", nc.Name, nc.URL)
+		if err := os.MkdirAll(p.KubeDir, 0o700); err != nil {
+			return err
+		}
+		if err := chk.LoginNew(ctx, nc.Name, nc.URL, check.IO{Stdin: in, Stdout: out, Stderr: out}); err != nil {
+			return err
+		}
+		if _, err := os.Stat(file); err != nil {
+			return fmt.Errorf("oc login wrote no kubeconfig: %w", err)
+		}
+		if err := os.Chmod(file, 0o600); err != nil {
+			return err
+		}
+	case nc.CopyFrom != "":
+		data, err := os.ReadFile(expandHome(env, nc.CopyFrom))
+		if err != nil {
+			return err
+		}
+		if err := store.CreateFile(nc.Name, data); err != nil {
+			return err
+		}
+	default:
+		if err := store.CreateFile(nc.Name, []byte(manage.Template)); err != nil {
+			return err
+		}
+		if err := runAttached(editorCmd(env, file), in, out); err != nil {
+			return fmt.Errorf("editor: %w", err)
+		}
+	}
+	if err := store.Add(config.Cluster{Name: nc.Name, Type: nc.Type, Color: nc.Color}); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "✓ created %s (%s)\n", menu.ColorStyle(nc.Color).Render(nc.Name), nc.Type)
+	return nil
+}
+
+// manageMode says how the menu opens.
+type manageMode int
+
+const (
+	openSwitch manageMode = iota
+	openManage
+	openCreate
+)
+
+// withManage adds the manage screen to m and opens it as mode asks.
+func withManage(env Env, p paths.Paths, cfg *config.Config, chk *check.Checker, m menu.Model, mode manageMode, newName string) menu.Model {
+	keys, errs := keymap.Build(keymap.MenuManage, cfg.Keys[keymap.MenuManage])
+	for _, e := range errs {
+		fmt.Fprintln(env.Stderr, "kubewarp: warning:", e)
+	}
+	m = m.WithManager(newManager(env, p, newStore(p), chk), keys, "kube configs")
+	switch mode {
+	case openManage:
+		return m.ManageOnly()
+	case openCreate:
+		return m.CreateOnly(newName)
+	}
+	return m
+}
+
+// manageArgs parses `manage` and `new [name]` of the shell function.
+func manageArgs(args []string) (mode manageMode, name string, ok bool) {
+	switch {
+	case len(args) == 1 && args[0] == "manage":
+		return openManage, "", true
+	case len(args) >= 1 && len(args) <= 2 && args[0] == "new":
+		if len(args) == 2 {
+			name = args[1]
+		}
+		return openCreate, name, true
+	}
+	return openSwitch, "", false
+}
