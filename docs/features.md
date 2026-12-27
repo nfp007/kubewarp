@@ -27,6 +27,7 @@ Status: **planned** = designed, not built · **in progress** · **done**.
 | Untrusted server certificate | A check, or an `oc login`, that fails on a server certificate (x509) shows `untrusted`, not `unreachable`, and never starts a login (oc would offer to switch certificate checks off). Enter on the row, or `kw <name>` / Test in a terminal, shows the certificates of the API server and, on OpenShift, of the OAuth server that `oc login -w` gets its token from (found through `/.well-known/oauth-authorization-server`, without credentials): subject, issuer, validity, SHA-256, state. Choices: **trust these certificates** (added to `certificate-authority-data`, fingerprints recorded as `trusted:` in the config; the row shows `trusted`), **allow insecure connections** (`insecure-skip-tls-verify: true`, recorded as `insecure: true`; the row shows `insecure` in red), or change nothing (preselected, so a stray Enter accepts nothing). The dialog is the same in the menu and for `kw <name>`, `kw login` and Test; without a terminal nothing is asked. Trust is offered only when no trusted CA signed a certificate (not for an expired one, a wrong host name, a CA file or a `proxy-url`); insecure only when the kubeconfig has no CA of its own. When the servers change their certificates, the cluster is `untrusted` again. Once the system's CAs trust the servers, the dialog offers to remove the accepted certificates (only those kubewarp added) or to switch checks on again (also when `oc` or an edit switched them off). Any of these changes drops the cached state, so the next switch checks again. Reading the certificates sends nothing but TLS handshakes and that one request. | done |
 | Live refresh | The menu opens instantly from cached status; stale rows show `⟳` and update as checks finish. | done |
 | Login on switch | Switching to an OpenShift cluster with an expired token opens the browser login (`oc login -w`). | done |
+| Cloud and OIDC logins | EKS (`aws sso login`, `aws login`), GKE (`gcloud auth login`), AKS (`az login`, `azd auth login`, `kubelogin`) and `kubectl oidc-login`, recognised from the kubeconfig. Programs that open a browser by themselves are called only when you switch, never by a check. The menu, `kw list` and the manage details show the login behind the type (`k8s · eks`); the type itself stays `kubernetes`. | experimental: not tested against real clusters |
 | Re-login all expired | `r` in the menu starts the browser logins for every expired cluster at once; results appear as each finishes; quitting the menu cancels them. A login that needs an answer (oc's untrusted-certificate prompt) is rerun with the terminal handed over, then the menu returns. | done |
 | Diagnosis | When a cluster is unreachable, kubewarp says why: no network, local endpoint down, DNS, or Teleport VNet state (optional, `diagnostics.teleport`). Reports only; never logs in to Teleport. | done |
 | `kw check` | Check all (or named) clusters now and print the result. | done |
@@ -41,13 +42,14 @@ plugins) works:
 |---|---|
 | `oc` | OpenShift clusters: status check (`oc whoami`) and browser login (`oc login -w`) |
 | `kubectl` | Kubernetes clusters: status check (`kubectl get --raw /version`) |
+| login programs | only clusters whose kubeconfig names one (`users[].user.exec.command`) |
 
 `kubewarp doctor` shows what is missing and how to install it for your OS and CPU; the menu
 warns at the top when a needed tool is missing.
 
 | Feature | What you get | Status |
 |---|---|---|
-| `kubewarp doctor` | Checks config, `oc`, `kubectl`, `tsh` (with Teleport diagnosis) and the shell integration; prints install commands for missing tools. | done |
+| `kubewarp doctor` | Checks config, `oc`, `kubectl`, the login programs your kubeconfigs name (such as `aws`, `gke-gcloud-auth-plugin`, `kubelogin`), `tsh` (with Teleport diagnosis) and the shell integration; prints install commands for missing tools. | done |
 
 ## Managing clusters
 
@@ -58,6 +60,7 @@ warns at the top when a needed tool is missing.
 | Add existing files | `kw new` and `n` first list the `config.<name>` files in the kube dir that are not in the list (type guessed from the server URL, server or the reason a file cannot be added); picking one asks only the colour. `kw new <name>` of such a file adds it directly. The manage legend counts them: `[n] New (2 not added)`. | done |
 | Safe file changes | Delete removes only `config.<name>` (a symlink, never its target); rename and create never replace an existing file or dangling link; names of subcommands (`list`, `new`, …) are refused; a dangling symlink can be relinked. | done |
 | MCP entries | Create, rename, delete and type changes do not yet update the Claude MCP kubeconfig lists; that comes with the MCP phase. | planned |
+| Shared cluster list | `kubewarp import <file or https address>`, or in the setup: adds a team's clusters (name, type, API server, colour) after showing them and asking. Only adds: clusters in the list and existing kubeconfigs stay as they are. New clusters get a kubeconfig without a login; OpenShift logs in through the browser on the first switch. No credentials and no switched-off certificate checks in the file; https only. | done |
 | Import | `kubewarp import` takes over an existing setup of `~/.kube/config.*` files, including type, colour and order from the predecessor tool's side files. | done |
 
 ## AI assistants (MCP)
@@ -105,8 +108,8 @@ here; the arrow keys navigate.
 | Config file | `~/.config/kubewarp/config.yaml` for clusters and preferences; versioned schema. | done (clusters, keys) |
 | Key bindings | Every menu action can be bound to your own keys. | done (switch and manage menus) |
 | Config check | `kubewarp config check` (also run by `doctor`): unknown keys, invalid values, missing kubeconfigs, unknown key actions. Normal loading ignores unknown keys so an older kubewarp reads a newer config. | done |
-| Setup | The install script offers it; `kubewarp setup` sets up the shell it is run from (fish, zsh, bash). At most three questions: add the install directory to `PATH` (only if missing), prompt style, import (only while the list is empty). Safe to re-run; `--shell` for another shell, `--name` for another command name than `kw`, `--yes` for scripts, `--remove` to undo in every shell. MCP registration follows with the MCP phase. | done (shells) |
-| Profiles | `kubewarp setup --profile <file or URL>` applies a team's shared cluster list and settings. | planned |
+| Setup | The install script offers it; `kubewarp setup` sets up the shell it is run from (fish, zsh, bash). Six steps (shell, `PATH`, prompt, startup file, clusters, programs), each showing what was checked and what is done. At most three questions: add the install directory to `PATH` (only if missing), prompt style, where the clusters come from (only while the list is empty). Safe to re-run; `--shell` for another shell, `--name` for another command name than `kw`, `--yes` for scripts, `--remove` to undo in every shell. MCP registration follows with the MCP phase. | done (shells) |
+| Profiles | `kubewarp setup --profile <file or https address>` sets up the shell and adds a team's shared cluster list. Shared settings and re-applying from a recorded source are planned. | done (cluster list) |
 | Shells | fish, bash, zsh via `kubewarp init <shell> [--name kw]`. | done (menu verified in fish and bash; all three shells by automated end-to-end tests) |
 | Completions | `kw <TAB>`: clusters with API server, `none`, subcommands; cluster names after `login`/`check`. `kubewarp <TAB>`: all commands and flags. fish, bash, zsh. | done |
 

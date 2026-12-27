@@ -23,36 +23,51 @@ Works on Linux and macOS (amd64 and arm64) in fish, zsh and bash.
 
 **Contents:** [Install](#install) · [First steps](#first-steps) · [The menu](#the-menu) ·
 [Commands](#commands) · [Cluster status](#cluster-status) ·
-[Managing clusters](#managing-clusters) · [Settings](#settings) ·
+[Managing clusters](#managing-clusters) · [Logging in](#logging-in) · [Settings](#settings) ·
 [Troubleshooting](#troubleshooting) · [Update and uninstall](#update-and-uninstall)
 
 ## Install
+
+**1. Download.** Installs the latest release to `~/.local/bin`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nfp007/kubewarp/main/scripts/install.sh | bash
 ```
 
-This installs the latest release to `~/.local/bin` and offers to set up your shell. Setup
-asks at most three things:
+**2. Set up your shell.** The installer offers to start this for you. To run it yourself,
+or again later:
 
-| Question | Asked when |
-|---|---|
-| Add `~/.local/bin` to your `PATH`? | it is missing there |
-| Show the selected cluster in your prompt? | always (except with Powerlevel10k) |
-| Import your kube configs? | your cluster list is empty and there are some to import |
+```sh
+~/.local/bin/kubewarp setup
+```
+
+**3. Load it.** Run the `exec` command setup prints, or open a new terminal.
+
+**4. Use it.** Run `kw` to pick a cluster. None there yet? See [First steps](#first-steps).
+
+### What setup does
+
+Setup goes through six steps. Each shows what it checked and what it does about it.
+
+| Step | Checks | Then |
+|---|---|---|
+| 1. Shell | which shell you use, and whether it is set up | nothing yet |
+| 2. PATH | whether your shell finds `kubewarp` | asks to add its directory if it does not |
+| 3. Prompt | whether your prompt shows the selected cluster | asks how to show it |
+| 4. Startup file | whether your shell loads kubewarp | writes the file |
+| 5. Clusters | your cluster list and `~/.kube` | if the list is empty, asks: add the kubeconfigs it found, load a [shared list](#shared-cluster-list), or skip |
+| 6. Programs | `oc`, `kubectl`, and login programs your clusters use | tells you how to install what is missing |
 
 **Files setup touches:** only these, all in your home directory and without `sudo`.
 
 | File | Change |
 |---|---|
 | your shell's startup file: `~/.config/fish/conf.d/kubewarp.fish`, `~/.zshrc`, or `~/.bashrc` (`~/.bash_profile` on macOS) | fish: a new file; zsh and bash: one marked block, the rest of the file stays as it is |
-| `~/.config/kubewarp/config.yaml` | your cluster list, only if you accept the import |
+| `~/.config/kubewarp/config.yaml` | your cluster list, only if you add clusters |
+| `~/.kube/config.<name>` | one new file per cluster from a shared list; existing files are never changed |
 | `~/.local/state/kubewarp/none.kubeconfig` | an empty kubeconfig, used while no cluster is selected |
 
-Your kubeconfigs are only read. To see the shell change first, run
-`kubewarp setup --dry-run`. [All files kubewarp uses](docs/install.md#files).
-
-Then load it with the `exec` command that setup prints, or open a new terminal.
+To see all changes first, run `kubewarp setup --dry-run`. [All files kubewarp uses](docs/install.md#files).
 
 You also need the official client for your clusters: `oc` for OpenShift, `kubectl` for
 Kubernetes. `kubewarp doctor` tells you what is missing and how to install it.
@@ -68,6 +83,7 @@ after the dot is the name in the menu: `~/.kube/config.prod` becomes `prod`.
 |---|---|
 | files named `~/.kube/config.<name>` | `kw import` (setup offers it too) |
 | only `~/.kube/config` | `cp ~/.kube/config ~/.kube/config.dev`, then `kw import` |
+| a cluster list from your team | `kw import <file or https address>` ([how](#shared-cluster-list)) |
 | an OpenShift cluster, no file yet | `kw new`: enter the API URL and log in through the browser |
 
 A file with several contexts counts as one cluster and uses its current context.
@@ -90,7 +106,7 @@ kw none       # done: no cluster selected
 | `1`–`9` | switch to that cluster |
 | `↑` `↓`, Enter | choose and switch |
 | `/` | search by name |
-| `r` | log in again to all expired OpenShift clusters |
+| `r` | log in again to all expired clusters |
 | `n` | select no cluster |
 | `e` | manage clusters |
 | Esc, `q` | leave without switching |
@@ -103,7 +119,7 @@ update by themselves.
 | Command | Does |
 |---|---|
 | `kw` | open the menu |
-| `kw <name>` | switch directly; logs in first if the OpenShift session expired |
+| `kw <name>` | switch directly; logs in first if the session expired |
 | `kw none` | select no cluster |
 | `kw login` | check the selected cluster and log in if needed (`--nodes` also lists its nodes) |
 | `kw check [name]` | check all clusters, or one, now |
@@ -111,6 +127,7 @@ update by themselves.
 | `kw new [name]` | add a cluster |
 | `kw manage` | rename, recolour, reorder, edit or delete clusters |
 | `kw import` | add new `~/.kube/config.<name>` files |
+| `kw import <file or https address>` | add the clusters of a [shared list](#shared-cluster-list) |
 | `kw doctor` | check your setup |
 | `kw update` | update kubewarp |
 | `kw uninstall` | remove kubewarp |
@@ -121,8 +138,8 @@ Tab completes cluster names and commands.
 
 | Status | Meaning | What to do |
 |---|---|---|
-| `valid` | logged in (OpenShift) | |
-| `expired` | the OpenShift session ended | switch to it, or press `r` in the menu |
+| `valid` | logged in | |
+| `expired` | not logged in, or the session ended | switch to it, or press `r` in the menu |
 | `reachable` | the Kubernetes API answers | |
 | `trusted` | works; you accepted its certificate | |
 | `insecure` | works, but certificate checks are switched off | once its certificate is valid, press Enter on it to switch them on again |
@@ -130,8 +147,8 @@ Tab completes cluster names and commands.
 | `unreachable` | no answer | the highlighted row shows why: no network, DNS, cluster down |
 | `broken` | the kubeconfig cannot be read | `kw manage`, then `e` to edit it |
 
-For Kubernetes clusters kubewarp only checks that the API answers. It cannot tell whether
-your login there is still valid.
+A Kubernetes cluster that is `reachable` answers, but kubewarp cannot tell whether your login
+there is still valid. For EKS, GKE and AKS it can in most cases ([Logging in](#logging-in)).
 
 **Untrusted certificates.** A new cluster that is still being set up often has a certificate
 your computer does not know. Enter on it shows the certificate and the choices that apply:
@@ -157,6 +174,54 @@ Press `e` in the menu, or run `kw manage`:
 
 Creating or renaming never overwrites an existing file.
 
+### Shared cluster list
+
+A team can keep its clusters in one file, so nobody has to type them in:
+
+```yaml
+version: 1
+clusters:
+  - name: prod
+    server: https://api.prod.example.com:6443
+    type: openshift    # or kubernetes; guessed from the server if missing
+    color: red         # optional
+```
+
+```sh
+kw import team.yaml
+kw import https://example.com/team.yaml
+```
+
+- kubewarp shows the clusters and asks before it adds them. It only adds: your clusters and
+  existing kubeconfigs stay as they are.
+- The file holds no passwords or tokens and cannot switch certificate checks off.
+- The address must be readable without a login. Otherwise download the file first.
+- Use only lists from people you trust: you will log in to the servers they name.
+
+## Logging in
+
+kubewarp starts the login when you switch to a cluster you are not logged in to. `r` in the
+menu does it for all expired clusters.
+
+| Cluster | Login | Status |
+|---|---|---|
+| OpenShift | browser login (`oc login -w`) | supported |
+| Amazon EKS | `aws sso login` or `aws login`, whichever the profile uses | **experimental** |
+| Google GKE | `gcloud auth login` | **experimental** |
+| Azure AKS | `az login`, or the sign-in of `kubelogin` | **experimental** |
+| OIDC (company login) | the sign-in of `kubectl oidc-login` | **experimental** |
+| token, certificate or access key | none: get a new one when it expires | |
+
+> **Experimental** means: written from the documentation and source code of these tools and
+> tested only with stand-ins, never against a real cluster of that kind. It may not work.
+> Please [report](https://github.com/nfp007/kubewarp/issues) what happens, good or bad.
+
+The menu shows the login behind the type, for example `k8s · eks`. It is read from the
+kubeconfig; a cluster with a fixed token shows only `k8s`.
+
+How to add such a cluster, and what to know about each:
+[docs/install.md](docs/install.md#cloud-and-oidc-clusters-experimental).
+
 ## Settings
 
 | To change | Run |
@@ -179,7 +244,7 @@ Start with `kubewarp doctor`: it checks the configuration, `oc`, `kubectl` and y
 | `kubewarp: command not found` | run `~/.local/bin/kubewarp setup`; it offers to fix your `PATH` |
 | `kw: command not found` | open a new terminal; if it is still missing, run `kubewarp setup` in this shell |
 | `oc` / `kubectl` refuse to run | no cluster is selected: pick one with `kw` |
-| the arrow in the prompt is a box or `?` | your font has no arrow: `kubewarp setup --prompt plain`, or [install a font](docs/install.md#prompt) |
+| the arrow in the prompt is a box or `?` | your terminal's font has no arrow: `kubewarp setup --prompt plain`, or [install a font](docs/install.md#prompt) |
 | a cluster is missing from the menu | its file must be named `~/.kube/config.<name>`; then run `kw import` |
 
 Still stuck? [Open an issue](https://github.com/nfp007/kubewarp/issues) with the output of

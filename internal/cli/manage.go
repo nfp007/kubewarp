@@ -95,7 +95,7 @@ func newManager(env Env, p paths.Paths, store manage.Store, chk *check.Checker) 
 			}
 			out := menu.Details{
 				File: d.File, LinkTarget: d.LinkTarget, Dangling: d.Dangling,
-				Type: d.Type, Color: d.Color, Order: d.Order, Of: d.Of,
+				Type: d.Type, Login: check.Label(d.Type, d.Info), Color: d.Color, Order: d.Order, Of: d.Of,
 				Server: d.Info.Server, User: d.Info.User, Context: d.Info.Context, Contexts: d.Info.Contexts,
 			}
 			if servers := mcp(); servers != nil {

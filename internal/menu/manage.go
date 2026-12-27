@@ -67,6 +67,7 @@ type Details struct {
 	State, StateDetail    string
 	Checked               time.Time
 	Type, Color           string
+	Login                 string // as in Row
 	Server, User, Context string
 	Contexts, Order, Of   int
 	Problem               string // kubeconfig unreadable

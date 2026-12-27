@@ -1,10 +1,27 @@
 # Install
 
-kubewarp runs on Linux and macOS, amd64 and arm64. It needs `oc` for OpenShift clusters
-and `kubectl` for Kubernetes clusters in `PATH`; `kubewarp doctor` checks them and prints
-install commands for your platform.
+kubewarp runs on Linux and macOS, amd64 and arm64.
 
-## Install script
+| Step | Run |
+|---|---|
+| 1. [Download](#1-download) | the install script |
+| 2. [Set up your shell](#2-set-up-your-shell) | `~/.local/bin/kubewarp setup` (the script offers to start it) |
+| 3. Load it | the `exec` command setup prints, or open a new terminal |
+| 4. Use it | `kw`; with no clusters yet: `kw import` or `kw new` |
+
+### Required programs
+
+| Program | Needed for |
+|---|---|
+| `oc` | OpenShift clusters |
+| `kubectl` | Kubernetes clusters |
+| the login program a kubeconfig names, such as `aws`, `gke-gcloud-auth-plugin` or `kubelogin` | only the clusters that use it |
+
+You need only those your clusters use. Setup and `kubewarp doctor` check them, also the
+login programs, and print install commands for `oc` and `kubectl`. kubewarp needs nothing
+else; the install script uses `curl` and `tar`.
+
+## 1. Download
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nfp007/kubewarp/main/scripts/install.sh | bash
@@ -12,7 +29,7 @@ curl -fsSL https://raw.githubusercontent.com/nfp007/kubewarp/main/scripts/instal
 
 The script downloads the release archive for your OS and CPU, checks it against the
 release's `checksums.txt` and installs the binary to `~/.local/bin`. In a terminal it then
-offers to set up your shell ([below](#shell-integration)), unless that is done already.
+offers to set up your shell ([step 2](#2-set-up-your-shell)), unless that is done already.
 
 | Option | Environment variable | Default |
 |---|---|---|
@@ -35,16 +52,26 @@ curl -fsSL .../install.sh | bash -s -- --version v0.3.0 --dir /usr/local/bin
 | Go | `go install github.com/nfp007/kubewarp/cmd/kubewarp@latest` |
 | Manual | download an archive from the [releases page](https://github.com/nfp007/kubewarp/releases), check it against `checksums.txt` |
 
-## Shell integration
+## 2. Set up your shell
 
 `kubewarp setup` sets up the shell you run it from. To use kubewarp in a second shell, run
-it there too, or pass `--shell`. It asks at most three questions:
+it there too, or pass `--shell`. It goes through six steps and shows for each what it
+checked and what it does:
 
-| Question | Asked when | Default |
+```
+[2/6] PATH
+  check   ~/.local/bin is not in your PATH, so your shell does not find kubewarp
+  action  Add it? [Y/n]
+```
+
+| Step | Asks | Default |
 |---|---|---|
-| Add kubewarp's directory to `PATH`? | `kubewarp` is not in `PATH` | yes |
-| Show the selected cluster in your prompt? | always (not with Powerlevel10k) | plain, or the installed style |
-| Import kubeconfigs from `~/.kube`? | the cluster list is empty and there are some | yes |
+| 1. Shell | – | |
+| 2. PATH | add kubewarp's directory? Only if `kubewarp` is not in `PATH` | yes |
+| 3. Prompt | how to show the selected cluster (not with Powerlevel10k) | plain, or the installed style |
+| 4. Startup file | – (writes it) | |
+| 5. Clusters | add the kubeconfigs found in `~/.kube`, load a [shared cluster list](#shared-cluster-list), or skip? Only while the cluster list is empty | add those found, else skip |
+| 6. Programs | – (shows what is missing and how to install it) | |
 
 A re-run keeps the installed name, guard, `PATH` and right-prompt settings unless a flag
 changes them.
@@ -69,7 +96,8 @@ kubewarp setup --add-path         # add the directory to PATH without asking (=f
 kubewarp setup --no-guard         # do not wrap oc and kubectl
 kubewarp setup --prompt arrow     # prompt style plain, arrow or none (no prompt question)
 kubewarp setup --prompt-right     # also the kube context in the right prompt (fish, zsh)
-kubewarp setup --dry-run          # show the change
+kubewarp setup --profile team.yaml  # also add a shared cluster list (file or https address)
+kubewarp setup --dry-run          # show the changes
 kubewarp setup --remove           # take it out of every shell again
 kubewarp doctor                   # check config, tools and setup
 ```
@@ -94,13 +122,13 @@ follow them.
 
 | File | Change | After `kubewarp setup --remove` |
 |---|---|---|
-| startup file of the shell you set up ([table above](#shell-integration)) | fish: a file of its own; zsh and bash: one block between markers | file or block removed; in zsh and bash the empty line before the block stays |
-| `~/.config/kubewarp/config.yaml` | the cluster list, only if you accept the import | kept |
+| startup file of the shell you set up ([table above](#2-set-up-your-shell)) | fish: a file of its own; zsh and bash: one block between markers | file or block removed; in zsh and bash the empty line before the block stays |
+| `~/.config/kubewarp/config.yaml` | the cluster list, only if you add clusters | kept |
+| `~/.kube/config.<name>` | new files for the clusters of a shared list, without a login; existing files are never changed | kept |
 | `~/.local/state/kubewarp/none.kubeconfig` | an empty, read-only kubeconfig, selected while no cluster is | kept |
 
-Setup reads other files but does not change them: your kubeconfigs (`~/.kube/config.*`) for
-the import, and your fish prompt files to warn about a cluster that would show twice.
-`kubewarp setup --dry-run` prints the change to the startup file and writes nothing.
+Setup reads other files but does not change them: your existing kubeconfigs (`~/.kube/config.*`), and your fish prompt files to warn about a cluster that would show twice.
+`kubewarp setup --dry-run` prints the changes and writes nothing.
 
 **Written later, while you use it:**
 
@@ -108,7 +136,7 @@ the import, and your fish prompt files to warn about a cluster that would show t
 |---|---|
 | `~/.cache/kubewarp/status/` | each status check: last known status per cluster, no credentials |
 | `~/.config/kubewarp/config.yaml` | you add, change, reorder or delete clusters, or accept a certificate |
-| `~/.kube/config.<name>` | only on your action: a login (`oc` stores the token there), accepting a certificate, or creating, editing, renaming or deleting the cluster |
+| `~/.kube/config.<name>` | only on your action: a login (`oc` stores the token there), accepting a certificate, adding a shared cluster list, or creating, editing, renaming or deleting the cluster |
 
 The plain `~/.kube/config` is never changed.
 
@@ -134,8 +162,10 @@ and nothing is drawn (and kubewarp not run) while no cluster is selected. With `
 themes that have a `prompt_segment` function (oh-my-fish agnoster and similar) draw the
 segment themselves, so the arrows join.
 
-**Fonts.** Setup shows the arrow as your terminal draws it. If it ends in a box or `?`, the
-font has no Powerline symbols. kubewarp installs no fonts, because the font is a setting of
+**Fonts.** No program can ask a terminal which font it uses, so setup shows the arrow as your
+terminal draws it. If it ends in a box or `?`, the font has no Powerline symbols. On Linux,
+setup also says whether a font with the arrow is installed, and it warns when the language
+settings (`LANG`) are not UTF-8. kubewarp installs no fonts, because the font is a setting of
 your terminal app:
 
 - https://github.com/powerline/fonts or https://www.nerdfonts.com
@@ -179,13 +209,70 @@ function prompt_kube
 end
 ```
 
-## Team profiles
+## Shared cluster list
 
-> Planned; not available yet.
+A YAML file with a team's clusters, on disk or behind https:
+
+```yaml
+version: 1
+clusters:
+  - name: prod                                  # also the file name: ~/.kube/config.prod
+    server: https://api.prod.example.com:6443
+    type: openshift                             # or kubernetes; guessed from the server if missing
+    color: red                                  # optional
+```
 
 ```sh
-kubewarp setup --profile team.yaml   # apply a team profile
+kubewarp import team.yaml                              # add its clusters
+kubewarp import https://example.com/team.yaml --yes    # without asking
+kubewarp setup --yes --profile team.yaml               # shell setup and clusters in one go
 ```
+
+| Case | What happens |
+|---|---|
+| new cluster | gets `~/.kube/config.<name>` with the server and no login, and is added to the list |
+| `~/.kube/config.<name>` exists, not in the list | added with that file; the file is not changed |
+| already in the list | nothing |
+| unknown key, wrong value, `http://` | refused, nothing is added |
+
+The file cannot hold credentials or switch certificate checks off. OpenShift clusters open
+the browser login on the first switch. For Kubernetes clusters, add the login to the new
+kubeconfig (`kw manage`, then `e`), or skip the list and use the kubeconfig your provider's
+command writes, such as `aws eks update-kubeconfig --kubeconfig ~/.kube/config.<name>`.
+kubewarp sends no credentials of its own when it loads an address, so it must be readable
+without a login.
+
+## Cloud and OIDC clusters (experimental)
+
+> Written from the documentation and source code of these tools and tested only with
+> stand-ins, never against a real cluster of that kind. It may not work.
+
+kubewarp recognises the login program in the kubeconfig and starts the matching login when
+you switch to a cluster you are not logged in to. Give each cluster its own file, then run
+`kw import`:
+
+| Cluster | Create the kubeconfig |
+|---|---|
+| EKS | `aws eks update-kubeconfig --name <cluster> --kubeconfig ~/.kube/config.<name>` |
+| GKE | `KUBECONFIG=~/.kube/config.<name> gcloud container clusters get-credentials <cluster> --location <location>` |
+| AKS | `az aks get-credentials -g <group> -n <cluster> -f ~/.kube/config.<name>`, then `kubelogin convert-kubeconfig -l azurecli --kubeconfig ~/.kube/config.<name>` |
+| OIDC | the file your administrator gives you, with `kubectl oidc-login` in it |
+
+| Login program in the kubeconfig | Login kubewarp runs | Good to know |
+|---|---|---|
+| `aws`, `aws-iam-authenticator` | `aws sso login` or `aws login`, with the profile of the kubeconfig | which one is taken from the error `aws` prints; access keys have no login |
+| `gke-gcloud-auth-plugin` | `gcloud auth login` (`gcloud auth application-default login` if the kubeconfig uses those credentials) | changes the active account of `gcloud` |
+| `kubelogin`, mode `azurecli` | `az login` (with the tenant, if set) | the recommended mode for AKS |
+| `kubelogin`, mode `azd` | `azd auth login` | |
+| `kubelogin`, mode `devicecode` or `interactive` | none of its own: `kubelogin` signs you in | status: see below |
+| `kubelogin`, other modes | none | service identities |
+| `kubectl oidc-login` | none of its own: it signs you in | status: see below |
+
+Programs that sign you in by themselves open a browser whenever they are called without a
+valid login. So kubewarp does not call them for the menu: it only asks the server whether
+it answers and shows `reachable`. Your login is checked when you switch to the cluster.
+
+Clusters that share a login, such as an AWS profile, need it once.
 
 ## Update
 

@@ -5,7 +5,7 @@
 #   curl -fsSL .../install.sh | bash -s -- --version v0.3.0 --dir /usr/local/bin
 #
 # Downloads the archive for this OS and CPU, verifies it against checksums.txt and
-# installs the binary. In a terminal it then offers to set up your shell (kubewarp setup;
+# installs the binary; prints each check and action. In a terminal it then offers to set up your shell (kubewarp setup;
 # --no-setup skips that). Works with the bash 3.2 that ships with macOS.
 #
 # Environment:
@@ -49,6 +49,16 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+check() { echo "  check   $*"; }
+action() { echo "  action  $*"; }
+
+echo "kubewarp install"
+missing=""
+for t in curl tar awk install; do
+  command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
+done
+[ -z "$missing" ] || die "these programs are needed and missing:$missing"
+
 case "$(uname -s)" in
   Linux) os=linux ;;
   Darwin) os=darwin ;;
@@ -59,6 +69,8 @@ case "$(uname -m)" in
   aarch64 | arm64) arch=arm64 ;;
   *) die "unsupported CPU: $(uname -m) (amd64 and arm64 only)" ;;
 esac
+
+check "✓ your system is supported ($os/$arch)"
 
 # fetch <url-or-path> <dest>
 fetch() {
@@ -79,6 +91,7 @@ if [ -z "$base" ]; then
   fi
   base="https://github.com/$REPO/releases/download/$version"
 fi
+check "✓ release to install: $version"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -88,6 +101,7 @@ fetch "$base/checksums.txt" "$tmp/checksums.txt"
 archive=$(awk -v s="_${os}_${arch}.tar.gz" 'substr($2, length($2) - length(s) + 1) == s && $2 ~ /^kubewarp_/ { print $2 }' "$tmp/checksums.txt" | head -1)
 [ -n "$archive" ] || die "no kubewarp archive for $os/$arch in $base/checksums.txt"
 
+action "download $archive"
 fetch "$base/$archive" "$tmp/$archive"
 
 want=$(awk -v f="$archive" '$2 == f { print $1 }' "$tmp/checksums.txt")
@@ -97,12 +111,15 @@ else
   got=$(shasum -a 256 "$tmp/$archive" | awk '{ print $1 }')
 fi
 [ "$got" = "$want" ] || die "checksum mismatch for $archive (want $want, got $got)"
+check "✓ the download matches its checksum"
 
 tar -xzf "$tmp/$archive" -C "$tmp" kubewarp
 mkdir -p "$dir"
 install -m 0755 "$tmp/kubewarp" "$dir/kubewarp"
 
-echo "✓ installed $("$dir/kubewarp" version) to $dir/kubewarp"
+action "✓ installed $("$dir/kubewarp" version) to $dir/kubewarp"
+echo
+echo "Next: shell setup"
 
 # kubewarp may not be in PATH yet, so call it (and tell the user to call it) by its path.
 # exec: setup looks at its parent process to see which shell you use, which must be your
@@ -112,4 +129,4 @@ if [ -z "$no_setup" ] && [ -t 2 ] && { : </dev/tty; } 2>/dev/null &&
   rm -rf "$tmp"
   exec "$dir/kubewarp" setup --first-run </dev/tty
 fi
-echo "  next: $dir/kubewarp setup"
+echo "  run: $dir/kubewarp setup"

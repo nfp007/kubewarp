@@ -30,6 +30,34 @@ func LookPath(name, pathEnv string) (string, bool) {
 	return "", false
 }
 
+// Find finds a program like kubectl does: a name in PATH, a relative path from dir, the
+// directory of the kubeconfig.
+func Find(name, pathEnv, dir string) (string, bool) {
+	if !strings.Contains(name, "/") {
+		return LookPath(name, pathEnv)
+	}
+	if !filepath.IsAbs(name) {
+		name = filepath.Join(dir, name)
+	}
+	if st, err := os.Stat(name); err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
+		return "", false
+	}
+	return name, true
+}
+
+// loginPrograms are the login programs of Kubernetes clusters: what they are and where
+// their install instructions are.
+var loginPrograms = map[string][2]string{
+	"aws":                    {"AWS CLI, for EKS clusters", "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"},
+	"aws-iam-authenticator":  {"for EKS clusters", "https://github.com/kubernetes-sigs/aws-iam-authenticator"},
+	"gcloud":                 {"Google Cloud CLI, for GKE clusters", "https://cloud.google.com/sdk/docs/install"},
+	"gke-gcloud-auth-plugin": {"for GKE clusters", "https://cloud.google.com/kubernetes-engine/docs/how-to/cluster-access-for-kubectl"},
+	"kubelogin":              {"for AKS clusters", "https://azure.github.io/kubelogin/install.html"},
+	"az":                     {"Azure CLI, for AKS clusters", "https://learn.microsoft.com/cli/azure/install-azure-cli"},
+	"azd":                    {"Azure Developer CLI, for AKS clusters", "https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd"},
+	"kubectl-oidc_login":     {"kubectl oidc-login, for clusters with an OIDC login", "https://github.com/int128/kubelogin#setup"},
+}
+
 // InstallHint returns install instructions for tool on the given platform (GOOS, GOARCH).
 func InstallHint(tool, goos, goarch string) string {
 	var b strings.Builder
@@ -64,7 +92,11 @@ func InstallHint(tool, goos, goarch string) string {
 `, goos, goarch)
 		b.WriteString("  oc also works as kubectl: ln -s \"$(command -v oc)\" ~/.local/bin/kubectl\n")
 	default:
-		fmt.Fprintf(&b, "%s: no install hint\n", tool)
+		p, ok := loginPrograms[filepath.Base(tool)]
+		if !ok {
+			return fmt.Sprintf("%s is the login program of a cluster; install it as the cluster's provider describes.\n", tool)
+		}
+		fmt.Fprintf(&b, "%s (%s)\n  Install:   %s\n", tool, p[0], p[1])
 	}
 	return b.String()
 }

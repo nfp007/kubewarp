@@ -3,22 +3,22 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/nfp007/kubewarp/internal/config"
-	"github.com/nfp007/kubewarp/internal/importer"
 	"github.com/nfp007/kubewarp/internal/keymap"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/paths"
+	"github.com/nfp007/kubewarp/internal/profile"
 	"github.com/nfp007/kubewarp/internal/setup"
 	"github.com/nfp007/kubewarp/internal/shell"
 	"github.com/nfp007/kubewarp/internal/tools"
@@ -51,8 +51,9 @@ type setupFlags struct {
 	nameSet, guardSet bool
 	// promptSet / promptRightSet: --prompt / --prompt-right were given.
 	promptSet, promptRightSet bool
-	addPath, addPathSet       bool // --add-path
-	firstRun                  bool // ask first; do nothing if the shell is set up
+	addPath, addPathSet       bool   // --add-path
+	firstRun                  bool   // ask first; do nothing if the shell is set up
+	profile                   string // --profile: shared cluster list, file or https address
 }
 
 func setupCmd(env Env) *cobra.Command {
@@ -67,22 +68,28 @@ picks another one):
   zsh   ~/.zshrc                               (a block between kubewarp markers)
   bash  ~/.bashrc (~/.bash_profile on macOS)   (a block between kubewarp markers)
 
-Setup asks at most three things: whether to add kubewarp's directory to PATH (only if it
-is missing there), how to show the selected cluster in your prompt, and whether to import
-existing kubeconfigs (only while the cluster list is empty). Your prompt itself is not
-edited: kubewarp init wraps it when the shell starts.
+Setup goes through six steps and shows for each what it checked and what it does: shell,
+PATH, prompt, startup file, clusters, and the programs your clusters need. It asks at most
+three things: whether to add kubewarp's directory to PATH (only if it is missing there),
+how to show the selected cluster in your prompt, and where your clusters come from (only
+while the cluster list is empty). Your prompt itself is not edited: kubewarp init wraps it
+when the shell starts.
+
+--profile adds the clusters of a shared list, a file or an https address (see kubewarp
+import --help).
 
 --remove takes the integration out of every shell that has it.
 Without a terminal nothing is changed unless --yes is given.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
+			ctx := c.Context()
 			f.nameSet, f.guardSet = c.Flags().Changed("name"), c.Flags().Changed("no-guard")
 			f.promptSet, f.promptRightSet = c.Flags().Changed("prompt"), c.Flags().Changed("prompt-right")
 			f.addPathSet = c.Flags().Changed("add-path")
 			if f.firstRun {
-				return firstRun(env)
+				return firstRun(ctx, env)
 			}
-			return runSetup(env, f)
+			return runSetup(ctx, env, f)
 		},
 	}
 	c.Flags().BoolVarP(&f.yes, "yes", "y", false, "do not ask; use the defaults")
@@ -94,6 +101,7 @@ Without a terminal nothing is changed unless --yes is given.`,
 	c.Flags().StringVar(&f.opts.Prompt, "prompt", "", "show the selected cluster in the prompt: plain, arrow or none")
 	c.Flags().BoolVar(&f.opts.PromptRight, "prompt-right", false, "also show the kube context in the right prompt (fish, zsh)")
 	c.Flags().BoolVar(&f.addPath, "add-path", false, "add kubewarp's directory to PATH (=false: never)")
+	c.Flags().StringVar(&f.profile, "profile", "", "add the clusters of a shared list: a file or an https address")
 	c.Flags().BoolVar(&f.firstRun, "first-run", false, "ask whether to set up, unless done already (install script)")
 	_ = c.Flags().MarkHidden("first-run")
 	return c
@@ -104,6 +112,7 @@ type asker struct {
 	env Env
 	yes bool
 	in  *bufio.Reader
+	eof bool // the input ended: no more answers
 }
 
 // ask returns the answer, or ok=false when there is no terminal to ask on.
@@ -117,6 +126,7 @@ func (a *asker) ask(question string) (answer, ok bool) {
 	fmt.Fprintf(a.env.Stderr, "%s [Y/n] ", question)
 	line, err := a.in.ReadString('\n')
 	if err != nil && line == "" {
+		a.eof = true
 		fmt.Fprintln(a.env.Stderr)
 		return false, true
 	}
@@ -127,21 +137,25 @@ func (a *asker) ask(question string) (answer, ok bool) {
 	return false, true
 }
 
-// text asks for a line of text; empty input returns def. ok=false without a terminal.
-func (a *asker) text(question, def string) (answer string, ok bool) {
+// text asks for a line of text; empty input returns def, as does having no terminal.
+func (a *asker) text(question, def string) string {
 	if a.yes || !a.env.Interactive {
-		return def, false
+		return def
 	}
-	fmt.Fprintf(a.env.Stderr, "%s [%s]: ", question, def)
+	if def != "" {
+		question += " [" + def + "]"
+	}
+	fmt.Fprintf(a.env.Stderr, "%s: ", question)
 	line, err := a.in.ReadString('\n')
 	if err != nil && line == "" {
+		a.eof = true
 		fmt.Fprintln(a.env.Stderr)
-		return def, true
+		return def
 	}
 	if line = strings.TrimSpace(line); line != "" {
-		return line, true
+		return line
 	}
-	return def, true
+	return def
 }
 
 var fnNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
@@ -160,86 +174,6 @@ func keepInstalled(targets []setup.Target, f *setupFlags) {
 				f.opts.NoGuard = o.NoGuard
 			}
 			break
-		}
-	}
-}
-
-// choosePrompt keeps the installed prompt options unless flags set them, and in a
-// terminal asks for the style (default: the installed one, else plain). The arrow is shown
-// as it will look, so a font without Powerline symbols is visible before choosing.
-func choosePrompt(env Env, a *asker, targets []setup.Target, f *setupFlags) {
-	// The first shell that has a prompt chosen (a Powerlevel10k zsh has none).
-	for _, t := range targets {
-		if o, ok := setup.Installed(t); ok && o.Prompt != "" {
-			if !f.promptSet {
-				f.opts.Prompt = o.Prompt
-			}
-			if !f.promptRightSet {
-				f.opts.PromptRight = o.PromptRight
-			}
-			break
-		}
-	}
-	defer func() {
-		if f.opts.Prompt == "" || f.opts.Prompt == shell.PromptNone {
-			f.opts.PromptRight = false
-		}
-	}()
-	if f.promptSet || a.yes || !env.Interactive || !slices.ContainsFunc(targets, func(t setup.Target) bool { return !setup.UsesP10k(t) }) {
-		return
-	}
-	w := env.Stderr
-	styles := []string{shell.PromptPlain, shell.PromptArrow, shell.PromptNone}
-	def := max(slices.Index(styles, f.opts.Prompt), 0) + 1
-	fmt.Fprintln(w, "\nShow the selected cluster in your prompt?")
-	fmt.Fprintf(w, "  1) %s\n", shell.Segment("", shell.PromptPlain, "blue", "⎈ prod"))
-	fmt.Fprintf(w, "  2) %s  (if it ends in a box or \"?\", your font has no arrow: take 1)\n", shell.Segment("", shell.PromptArrow, "blue", "⎈ prod"))
-	fmt.Fprintln(w, "  3) no")
-	for {
-		answer, _ := a.text("Choice", strconv.Itoa(def))
-		n, err := strconv.Atoi(answer)
-		if err != nil {
-			n = slices.Index(styles, strings.ToLower(answer)) + 1
-		}
-		if n >= 1 && n <= len(styles) {
-			f.opts.Prompt = styles[n-1]
-			return
-		}
-		fmt.Fprintf(w, "%q: answer 1, 2 or 3\n", answer)
-	}
-}
-
-// choosePath decides whether the startup file adds kubewarp's directory to PATH: without
-// it the shell finds neither kubewarp nor, therefore, its integration. It asks only when
-// kubewarp is not in PATH and the directory is not in the startup file yet.
-func choosePath(env Env, a *asker, targets []setup.Target, f *setupFlags) {
-	if f.addPathSet && !f.addPath {
-		return
-	}
-	for _, t := range targets {
-		if o, ok := setup.Installed(t); ok && o.Path != "" {
-			f.opts.Path = o.Path
-			break
-		}
-	}
-	_, found := tools.LookPath("kubewarp", env.Getenv("PATH"))
-	if env.Exe == "" || (found && !f.addPath) {
-		return
-	}
-	dir := filepath.Dir(env.Exe)
-	text, ok := setup.PathText(setupEnv(env), dir)
-	switch {
-	case !ok:
-		fmt.Fprintf(env.Stderr, "note: %s is not in your PATH; add it yourself, or %s will not load\n", dir, f.opts.Name)
-	case text == f.opts.Path:
-	case f.addPath:
-		f.opts.Path = text
-	default:
-		yes, asked := a.ask(fmt.Sprintf("%s is not in your PATH. Add it?", tilde(env, dir)))
-		if yes {
-			f.opts.Path = text
-		} else if asked {
-			fmt.Fprintf(env.Stderr, "note: %s will not load until %s is in your PATH\n", f.opts.Name, tilde(env, dir))
 		}
 	}
 }
@@ -284,7 +218,7 @@ func setupTargets(env Env, f setupFlags) ([]setup.Target, error) {
 
 // firstRun offers the setup for the current shell, unless it is set up already. An
 // integration that cannot load, because kubewarp is not in PATH, does not count.
-func firstRun(env Env) error {
+func firstRun(ctx context.Context, env Env) error {
 	f := setupFlags{opts: setup.Options{Name: shell.DefaultFn}}
 	targets, err := setupTargets(env, f)
 	if err != nil {
@@ -294,9 +228,12 @@ func firstRun(env Env) error {
 	_, inPath := tools.LookPath("kubewarp", env.Getenv("PATH"))
 	if o, ok := setup.Installed(t); ok && (inPath || o.Path != "" || env.Exe == "") {
 		fmt.Fprintf(env.Stderr, "✓ %s is already set up (%s)\n", t.Shell, tilde(env, t.File))
+		fmt.Fprintln(env.Stderr, "  to check or change it: kubewarp setup")
 		return nil
 	}
 	a := &asker{env: env, in: bufio.NewReader(env.Stdin)}
+	fmt.Fprintln(env.Stderr, "Setup checks your shell, PATH, prompt, clusters and the programs they need.")
+	fmt.Fprintln(env.Stderr, "It shows every check and what it does about it.")
 	yes, _ := a.ask(fmt.Sprintf("Set up kubewarp for %s now?", t.Shell))
 	if !yes {
 		cmd := "kubewarp"
@@ -307,7 +244,7 @@ func firstRun(env Env) error {
 		return nil
 	}
 	env.Stdin = a.in // keep what the reader has buffered
-	return runSetup(env, f)
+	return runSetup(ctx, env, f)
 }
 
 // targetOptions returns the options for t: no prompt hook under Powerlevel10k, no
@@ -322,7 +259,7 @@ func targetOptions(t setup.Target, o setup.Options) setup.Options {
 	return o
 }
 
-func runSetup(env Env, f setupFlags) error {
+func runSetup(ctx context.Context, env Env, f setupFlags) error {
 	if !validFnName(f.opts.Name) {
 		return usagef("invalid function name %q", f.opts.Name)
 	}
@@ -331,6 +268,9 @@ func runSetup(env Env, f setupFlags) error {
 	}
 	if f.promptRightSet && f.opts.PromptRight && f.promptSet && f.opts.Prompt == shell.PromptNone {
 		return usagef("--prompt-right needs --prompt plain or arrow")
+	}
+	if f.remove && f.profile != "" {
+		return usagef("--remove and --profile do not go together")
 	}
 	targets, err := setupTargets(env, f)
 	if err != nil {
@@ -343,71 +283,35 @@ func runSetup(env Env, f setupFlags) error {
 	w := env.Stderr
 	a := &asker{env: env, yes: f.yes || f.dryRun, in: bufio.NewReader(env.Stdin)}
 	keepInstalled(targets, &f)
-	if !f.remove {
-		choosePath(env, a, targets, &f)
-		choosePrompt(env, a, targets, &f)
+	if f.remove {
+		return removeSetup(env, a, targets, f)
 	}
-	var skipped, changed []string
-	for _, t := range targets {
-		opts := targetOptions(t, f.opts)
-		st, err := setup.Status(t, opts)
-		if err != nil {
+	var prof *profile.Profile
+	if f.profile != "" { // before anything is changed
+		if prof, err = loadProfile(ctx, env, f.profile); err != nil {
 			return err
 		}
-		file := tilde(env, t.File)
-		if f.remove && st == setup.Missing {
-			continue
-		}
-		if !f.remove {
-			if setup.UsesP10k(t) && f.opts.Prompt != shell.PromptNone {
-				fmt.Fprintf(w, "note: %s uses Powerlevel10k, which draws its own prompt; kubewarp adds no prompt hook there (docs/install.md shows a p10k segment)\n", file)
-			}
-			if st == setup.Current {
-				fmt.Fprintf(w, "✓ %s already set up (%s)\n", t.Shell, file)
-				continue
-			}
-			if opts.Prompt == shell.PromptPlain || opts.Prompt == shell.PromptArrow {
-				for _, n := range setup.PromptSegments(t, opts.PromptRight) {
-					fmt.Fprintf(w, "note: %s %s\n", tilde(env, n.File), n.Hint)
-				}
-			}
-		}
-		if !a.yes && !env.Interactive {
-			skipped = append(skipped, t.Shell)
-			continue
-		}
-		if f.remove {
-			if yes, _ := a.ask(fmt.Sprintf("Remove the %s integration from %s?", t.Shell, file)); !yes {
-				continue
-			}
-		}
-		if f.dryRun {
-			fmt.Fprintf(w, "--- %s would contain:\n", file)
-			fmt.Fprint(w, setupPreview(t, opts, f.remove))
-			continue
-		}
-		if err := setup.Apply(t, opts, f.remove); err != nil {
-			return fmt.Errorf("%s: %w", file, err)
-		}
-		changed = append(changed, t.Shell)
-		verb := "set up in"
-		if f.remove {
-			verb = "removed from"
-		}
-		fmt.Fprintf(w, "✓ %s %s %s\n", t.Shell, verb, file)
 	}
-	if len(skipped) > 0 {
-		fmt.Fprintf(w, "no terminal to ask: %s not changed; run kubewarp setup --yes\n", strings.Join(skipped, ", "))
-		return exitError{ExitError}
-	}
-	if f.remove || f.dryRun {
-		return nil
-	}
-	if err := ensureNone(p); err != nil {
+
+	st := &steps{w: w, of: 6}
+	fmt.Fprintln(w, "kubewarp setup")
+	shellStep(st, targets, len(f.shells) > 0)
+	pathStep(env, a, st, targets, &f)
+	promptStep(env, a, st, targets, &f)
+	changed, err := startupStep(env, a, st, targets, f)
+	if err != nil {
 		return err
 	}
-	if err := offerImport(env, a, p); err != nil {
-		return err
+	if !f.dryRun {
+		if err := ensureNone(p); err != nil {
+			return err
+		}
+	}
+	clustersErr := clustersStep(ctx, env, a, st, p, prof, f.dryRun)
+	toolsStep(env, st, p)
+	if f.dryRun {
+		fmt.Fprintln(w, "\nDry run: nothing was changed.")
+		return clustersErr
 	}
 	if legacy := setup.Legacy(setupEnv(env)); len(legacy) > 0 && slices.Contains(changed, "fish") {
 		fmt.Fprintln(w, "\nFiles of the old ks shell tool are still installed. Where kubewarp defines a function")
@@ -427,7 +331,46 @@ func runSetup(env Env, f setupFlags) error {
 		if changed[0] == "bash" && env.GOOS == "darwin" {
 			reload += " -l" // .bash_profile is read by login shells only
 		}
-		fmt.Fprintf(w, "\nNow run:\n  %-12s load it in this shell (new shells have it)\n  %-12s %s\n", reload, next, does)
+		fmt.Fprintf(w, "\nDone. Now run:\n  %-12s load it in this shell (new shells have it)\n  %-12s %s\n", reload, next, does)
+	} else {
+		fmt.Fprintln(w, "\nDone.")
+	}
+	return clustersErr
+}
+
+// removeSetup takes the integration out of targets.
+func removeSetup(env Env, a *asker, targets []setup.Target, f setupFlags) error {
+	w := env.Stderr
+	var skipped []string
+	for _, t := range targets {
+		st, err := setup.Status(t, f.opts)
+		if err != nil {
+			return err
+		}
+		if st == setup.Missing {
+			continue
+		}
+		file := tilde(env, t.File)
+		if !a.yes && !env.Interactive {
+			skipped = append(skipped, t.Shell)
+			continue
+		}
+		if yes, _ := a.ask(fmt.Sprintf("Remove the %s integration from %s?", t.Shell, file)); !yes {
+			continue
+		}
+		if f.dryRun {
+			fmt.Fprintf(w, "--- %s would contain:\n", file)
+			fmt.Fprint(w, setupPreview(t, f.opts, true))
+			continue
+		}
+		if err := setup.Apply(t, f.opts, true); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		fmt.Fprintf(w, "✓ %s removed from %s\n", t.Shell, file)
+	}
+	if len(skipped) > 0 {
+		fmt.Fprintf(w, "no terminal to ask: %s not changed; run kubewarp setup --remove --yes\n", strings.Join(skipped, ", "))
+		return exitError{ExitError}
 	}
 	return nil
 }
@@ -438,27 +381,6 @@ func setupPreview(t setup.Target, o setup.Options, remove bool) string {
 	}
 	old, _ := os.ReadFile(t.File)
 	return string(bytes.TrimPrefix(setup.Content(t, old, o, remove), old))
-}
-
-// offerImport asks to import kubeconfigs when the cluster list is empty.
-func offerImport(env Env, a *asker, p paths.Paths) error {
-	cfg, exists, err := config.Load(p.ConfigFile())
-	if err != nil || (exists && len(cfg.Clusters) > 0) {
-		return err //nolint:nilerr // a broken config is reported by doctor, not here
-	}
-	res, err := importer.Import(cfg, p.KubeDir)
-	if err != nil || len(res.Added) == 0 {
-		return nil //nolint:nilerr // nothing to offer
-	}
-	q := fmt.Sprintf("Import %d kube config(s) from %s?", len(res.Added), tilde(env, p.KubeDir))
-	if yes, ok := a.ask(q); !ok || !yes {
-		return nil
-	}
-	if err := cfg.Save(p.ConfigFile()); err != nil {
-		return err
-	}
-	fmt.Fprintf(env.Stderr, "✓ %d cluster(s) added to %s\n", len(res.Added), tilde(env, p.ConfigFile()))
-	return nil
 }
 
 // needsSetup reports whether no detected shell has the integration yet.
@@ -621,7 +543,7 @@ var ksSubcommandHelp = [][2]string{
 	{"login", "check the selected cluster, log in if needed"},
 	{"check", "check all clusters now"},
 	{"list", "clusters with cached status"},
-	{"import", "add new kubeconfig files"},
+	{"import", "add new kubeconfig files or a shared cluster list"},
 	{"doctor", "check the setup"},
 	{"manage", "add, rename, recolour, reorder, delete clusters"},
 	{"new", "create a cluster"},

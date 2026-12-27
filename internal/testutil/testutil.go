@@ -82,7 +82,8 @@ func (h *Home) Read(t *testing.T, rel string) string {
 }
 
 // fakeTool imitates oc and kubectl, using shell builtins only (tests run with a minimal PATH). The state of each cluster is read from
-// $FAKE_DIR/<name>: valid, expired, down (default) or untrusted. untrusted fails with
+// $FAKE_DIR/<name>: valid, expired, down (default), untrusted, or, for a kubeconfig without
+// a login, anonymous and forbidden (oc) or nologin (kubectl). untrusted fails with
 // x509 like oc against an unknown CA, unless the kubeconfig has
 // certificate-authority-data: then it is expired (the token of before). `oc login` succeeds when
 // $FAKE_DIR/<name>.loginok exists; `oc login -w <url>` then also writes a missing
@@ -108,12 +109,15 @@ case "$1" in
 whoami)
   case $state in
   valid) echo user1 ;;
+  anonymous) echo system:anonymous ;;
+  forbidden) echo 'Error from server (Forbidden): users.user.openshift.io "~" is forbidden: User "system:anonymous" cannot get resource "users"' >&2; exit 1 ;;
   expired) echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1 ;;
   *) echo "Unable to connect to the server: dial tcp: lookup api: no such host" >&2; exit 1 ;;
   esac ;;
 get)
   case $state in
   down) echo "Unable to connect to the server" >&2; exit 1 ;;
+  nologin) printf 'Please enter Username: ' ; echo "error: EOF" >&2; exit 1 ;;
   expired) echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1 ;;
   *) echo '{"major":"1"}' ;;
   esac ;;

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,7 @@ type fixture struct {
 	interactive bool
 	parent      string // shell kubewarp is started from
 	exe         string
+	http        *http.Client
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -60,6 +62,7 @@ func (f *fixture) run(args ...string) int {
 		Interactive: f.interactive,
 		ParentShell: func() string { return f.parent },
 		Exe:         f.exe,
+		HTTP:        f.http,
 		Stdout:      &f.stdout,
 		Stderr:      &f.stderr,
 		GOOS:        "linux",
@@ -262,7 +265,7 @@ func TestMissingTools(t *testing.T) {
 		t.Errorf("doctor code %d", code)
 	}
 	out := f.stdout.String()
-	for _, want := range []string{"✗ oc", "needed for 1 cluster", "openshift-client-linux.tar.gz", "✓ kubectl"} {
+	for _, want := range []string{"✗ oc", "needed for 1 OpenShift cluster", "openshift-client-linux.tar.gz", "✓ kubectl"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("doctor lacks %q:\n%s", want, out)
 		}

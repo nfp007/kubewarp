@@ -212,22 +212,12 @@ func doctorCmd(env Env) *cobra.Command {
 				}
 			}
 
-			count := map[string]int{}
-			for _, cl := range cfg.Clusters {
-				count[check.Tool(cl.Type)]++
-			}
-			var missing []string
-			for _, t := range []string{tools.OC, tools.Kubectl} {
-				path, ok := tools.LookPath(t, env.Getenv("PATH"))
-				switch {
-				case ok:
-					fmt.Fprintf(w, "✓ %-8s %s\n", t, path)
-				case count[t] > 0:
-					fmt.Fprintf(w, "✗ %-8s not found; needed for %d cluster(s)\n", t, count[t])
+			var missing []toolCheck
+			for _, t := range checkTools(env, p, cfg) {
+				fmt.Fprintln(w, t)
+				if t.missing() {
 					missing = append(missing, t)
 					fail = true
-				default:
-					fmt.Fprintf(w, "- %-8s not found; not needed by your clusters\n", t)
 				}
 			}
 			if cfg.Diagnostics.Teleport {
@@ -268,7 +258,7 @@ func doctorCmd(env Env) *cobra.Command {
 			if len(missing) > 0 {
 				fmt.Fprintln(w)
 				for _, t := range missing {
-					fmt.Fprint(w, tools.InstallHint(t, env.GOOS, env.GOARCH))
+					fmt.Fprint(w, tools.InstallHint(t.Name, env.GOOS, env.GOARCH))
 				}
 			}
 			if fail {

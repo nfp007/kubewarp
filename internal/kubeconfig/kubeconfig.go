@@ -34,6 +34,10 @@ type Info struct {
 	Insecure      bool   // insecure-skip-tls-verify
 	TLSServerName string // tls-server-name
 	ProxyURL      string // proxy-url
+	// Exec is the program the current user's credentials come from (exec plugin).
+	Exec     string
+	ExecArgs []string
+	ExecEnv  []string // KEY=value
 }
 
 type file struct {
@@ -56,6 +60,19 @@ type file struct {
 			ProxyURL      string `yaml:"proxy-url"`
 		} `yaml:"cluster"`
 	} `yaml:"clusters"`
+	Users []struct {
+		Name string `yaml:"name"`
+		User struct {
+			Exec struct {
+				Command string   `yaml:"command"`
+				Args    []string `yaml:"args"`
+				Env     []struct {
+					Name  string `yaml:"name"`
+					Value string `yaml:"value"`
+				} `yaml:"env"`
+			} `yaml:"exec"`
+		} `yaml:"user"`
+	} `yaml:"users"`
 }
 
 // Read parses path and resolves its current context. A file without a current context
@@ -85,6 +102,14 @@ func parse(data []byte) (Info, error) {
 	for _, c := range f.Contexts {
 		if c.Name == ctx {
 			info.Cluster, info.User = c.Context.Cluster, c.Context.User
+		}
+	}
+	for _, u := range f.Users {
+		if u.Name == info.User {
+			info.Exec, info.ExecArgs = u.User.Exec.Command, u.User.Exec.Args
+			for _, e := range u.User.Exec.Env {
+				info.ExecEnv = append(info.ExecEnv, e.Name+"="+e.Value)
+			}
 		}
 	}
 	for _, c := range f.Clusters {
@@ -337,6 +362,27 @@ func LooksLikeOpenShift(server string) bool {
 		return false
 	}
 	return strings.HasPrefix(u.Hostname(), "api.") && u.Port() == "6443"
+}
+
+// ForServer returns a kubeconfig for server without credentials. name is the name of its
+// cluster, context and user.
+func ForServer(name, server string) []byte {
+	return fmt.Appendf(nil, `apiVersion: v1
+kind: Config
+clusters:
+- name: %[1]q
+  cluster:
+    server: %[2]q
+contexts:
+- name: %[1]q
+  context:
+    cluster: %[1]q
+    user: %[1]q
+current-context: %[1]q
+users:
+- name: %[1]q
+  user: {}
+`, name, server)
 }
 
 // None is the placeholder kubeconfig used when no cluster is selected. Its server is in

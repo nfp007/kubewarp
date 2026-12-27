@@ -31,6 +31,11 @@ type Row struct {
 	State  string // status cache state; "" = unknown
 	Detail string
 	Stale  bool // re-check when the menu opens
+	// CanLogin: a Kubernetes cluster whose login kubewarp can start.
+	CanLogin bool
+	// Login names how a Kubernetes cluster is logged in to (eks, gke, aks, oidc); "" =
+	// not known. Shown behind the type.
+	Login string
 }
 
 // Outcome kinds.
@@ -286,14 +291,15 @@ func (m Model) Handle(key string) Model {
 	return m
 }
 
-// expired lists OpenShift rows with rejected credentials that are not busy.
+// expired lists rows with rejected credentials that kubewarp can log in to and that are
+// not busy.
 func (m Model) expired() []string {
 	if m.ops == nil || m.ops.Login == nil {
 		return nil
 	}
 	var names []string
 	for _, r := range m.rows {
-		if r.State == "expired" && r.Type == "openshift" && m.busy[r.Name] == "" {
+		if r.State == "expired" && (r.Type == "openshift" || r.CanLogin) && m.busy[r.Name] == "" {
 			names = append(names, r.Name)
 		}
 	}

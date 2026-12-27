@@ -70,7 +70,7 @@ var ksHelp = [][2]string{
 	{"login [--nodes]", "check the selected cluster, log in if needed"},
 	{"check [name]", "check all (or one) clusters now"},
 	{"list", "clusters with cached status"},
-	{"import", "add new ~/.kube/config.<name> files"},
+	{"import [source]", "add new ~/.kube/config.<name> files, or the clusters of a shared list"},
 	{"doctor", "check the setup (config, oc, kubectl)"},
 	{"manage", "add, rename, recolour, reorder, delete clusters"},
 	{"new [name]", "create a cluster (browser login for OpenShift)"},
@@ -132,7 +132,7 @@ func shellSelect(env Env, sh, name string) error {
 	_, _ = lipgloss.Fprintln(env.Stderr, "→ "+menu.ColorStyle(cl.ColorOf()).Render(cl.Name))
 
 	// Trust a fresh valid result; otherwise check and log in if needed.
-	if e, ok := status.Read(p.StatusDir(), cl.Name); ok && !check.Stale(e, ok, timeNow()) {
+	if e, ok := status.Read(p.StatusDir(), cl.Name); ok && !check.Stale(e, ok, timeNow()) && e.Detail != check.LoginNotChecked {
 		return nil
 	}
 	if code := runLogin(context.Background(), env, p, cfg, cl); code != check.CodeOK {

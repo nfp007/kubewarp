@@ -100,6 +100,9 @@ URLs, types and colours, the MCP write allowlist, and which diagnostics are on.
 so later updates re-apply it. Organisations keep their profile in their own repository;
 kubewarp itself ships no organisation-specific data.
 
+Built so far: the cluster list (`kubewarp import <file or URL>` and `setup --profile`). It
+only adds clusters. The allowlist, diagnostics and the recorded source follow.
+
 ### Updates
 
 - At most once a day, kubewarp checks the latest GitHub release in the background

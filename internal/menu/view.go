@@ -74,6 +74,14 @@ func StateStyle(state string) lipgloss.Style {
 	return dim
 }
 
+// TypeText is a type with how the cluster is logged in to, if that is known.
+func TypeText(typ, login string) string {
+	if login == "" {
+		return typ
+	}
+	return typ + " · " + login
+}
+
 // typeLabel is the type as shown: kubernetes is shown as k8s.
 func typeLabel(t string) string {
 	if t == config.TypeKubernetes {
@@ -161,7 +169,7 @@ func (m Model) columns() (wName, wType int) {
 	wName, wType = len("CONFIG"), len("TYPE")
 	for _, r := range m.rows {
 		wName = max(wName, ansi.StringWidth(r.Name))
-		wType = max(wType, ansi.StringWidth(typeLabel(r.Type)))
+		wType = max(wType, ansi.StringWidth(TypeText(typeLabel(r.Type), r.Login)))
 	}
 	return wName, wType
 }
@@ -193,7 +201,7 @@ func (m Model) rowLine(e entry, vi int) string {
 		seg{ColorStyle(r.Color), pad(r.Name, wName), true},
 		seg{style: plain, text: "  "},
 		seg{m.stateStyle(r), pad(m.stateText(r), stateWidth), stateColored},
-		seg{style: plain, text: "  " + pad(typeLabel(r.Type), wType) + "  " + displayServer(r.Server)},
+		seg{style: plain, text: "  " + pad(TypeText(typeLabel(r.Type), r.Login), wType) + "  " + displayServer(r.Server)},
 	)
 	if r.Name == m.current {
 		segs = append(segs, seg{style: plain, text: "  "}, seg{yellow, "◀ current", true})
@@ -611,7 +619,7 @@ func (m Model) paneLines() []string {
 	}
 	out = append(out,
 		field("status", status),
-		field("type", typeLabel(d.Type)),
+		field("type", TypeText(typeLabel(d.Type), d.Login)),
 		field("server", orDash(d.Server)),
 		field("color", d.Color),
 		field("user", orDash(d.User)),

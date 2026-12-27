@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/importer"
+	"github.com/nfp007/kubewarp/internal/menu"
 	"github.com/nfp007/kubewarp/internal/paths"
 	"github.com/nfp007/kubewarp/internal/shell"
 )
@@ -81,15 +83,38 @@ on the right (fish, zsh). kubewarp setup loads it from your shell config; by han
 }
 
 func importCmd(env Env) *cobra.Command {
-	var dryRun bool
+	var dryRun, yes bool
 	c := &cobra.Command{
-		Use:   "import",
-		Short: "Add existing ~/.kube/config.<name> files to the cluster list",
-		Args:  cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
+		Use:   "import [file or https address]",
+		Short: "Add kubeconfigs from ~/.kube, or the clusters of a shared list",
+		Long: `Without an argument: add the ~/.kube/config.<name> files that are not in the cluster
+list yet.
+
+With a file or an https address: add the clusters of a shared list, for example one your
+team keeps. It shows the clusters and asks first. Clusters you have and existing
+kubeconfigs are never changed; new ones get a kubeconfig without a login. The list:
+
+  version: 1
+  clusters:
+    - name: prod
+      server: https://api.prod.example.com:6443
+      type: openshift    # or kubernetes; guessed from the server if missing
+      color: red         # optional
+
+It must not contain credentials, and it cannot switch certificate checks off.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
 			p, cfg, err := load(env)
 			if err != nil {
 				return err
+			}
+			if len(args) == 1 {
+				prof, err := loadProfile(c.Context(), env, args[0])
+				if err != nil {
+					return err
+				}
+				a := &asker{env: env, yes: yes, in: bufio.NewReader(env.Stdin)}
+				return applyProfile(env, a, p, prof, dryRun)
 			}
 			res, err := importer.Import(cfg, p.KubeDir)
 			if err != nil {
@@ -121,6 +146,7 @@ func importCmd(env Env) *cobra.Command {
 		},
 	}
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be added")
+	c.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask before adding a shared list")
 	return c
 }
 
@@ -154,7 +180,7 @@ func listCmd(env Env) *cobra.Command {
 				if st == "" {
 					st = "-"
 				}
-				fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\n", mark, i+1, r.Name, st, r.Type, r.Server)
+				fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\n", mark, i+1, r.Name, st, menu.TypeText(r.Type, r.Login), r.Server)
 			}
 			return tw.Flush()
 		},

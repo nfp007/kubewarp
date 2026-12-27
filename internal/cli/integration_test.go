@@ -24,11 +24,11 @@ func TestSetupAsks(t *testing.T) {
 	}
 
 	f.interactive = true
-	f.stdin = "\ny\n" // default prompt, import
+	f.stdin = "\n\n" // default prompt, import
 	if code := f.run("setup"); code != ExitOK {
 		t.Fatalf("setup: %d %s", code, f.stderr.String())
 	}
-	for _, not := range []string{"PATH", "Name of", "right prompt"} {
+	for _, not := range []string{"Add it?", "Name of", "right prompt"} {
 		if strings.Contains(f.stderr.String(), not) {
 			t.Errorf("asked about %q:\n%s", not, f.stderr.String())
 		}
@@ -67,7 +67,7 @@ func TestSetupYesAndFirstRun(t *testing.T) {
 	if code := f.run(); code != ExitOK || f.h.Read(t, ".bashrc") != "" {
 		t.Fatalf("declined: %d %s", code, f.stderr.String())
 	}
-	f.stdin = "y\n\nn\n" // yes, default prompt, no import
+	f.stdin = "y\n\n3\n" // yes, default prompt, no import
 	if code := f.run(); code != ExitOK || !strings.Contains(f.stderr.String(), "Set up kubewarp for bash now? [Y/n]") {
 		t.Fatalf("first run: %d %s", code, f.stderr.String())
 	}
@@ -181,13 +181,13 @@ func TestSetupPath(t *testing.T) {
 	f.h.Write(t, ".zshrc", "")
 	const line = `*) export PATH="$HOME/.local/bin:$PATH" ;;`
 
-	f.stdin = "n\n\nn\n" // no PATH, default prompt, no import
+	f.stdin = "n\n\n3\n" // no PATH, default prompt, no import
 	if code := f.run("setup"); code != ExitOK || strings.Contains(f.h.Read(t, ".zshrc"), "PATH=") ||
-		!strings.Contains(f.stderr.String(), "~/.local/bin is not in your PATH. Add it? [Y/n]") ||
-		!strings.Contains(f.stderr.String(), "kw will not load until") {
+		!strings.Contains(f.stderr.String(), "Add it? [Y/n]") ||
+		!strings.Contains(f.stderr.String(), "kw will not load until ~/.local/bin is") {
 		t.Fatalf("declined: %d %s\n%s", code, f.stderr.String(), f.h.Read(t, ".zshrc"))
 	}
-	f.stdin = "\n\nn\n"
+	f.stdin = "\n\n3\n"
 	if code := f.run("setup"); code != ExitOK || !strings.Contains(f.h.Read(t, ".zshrc"), line) {
 		t.Fatalf("accepted: %d %s\n%s", code, f.stderr.String(), f.h.Read(t, ".zshrc"))
 	}
@@ -202,8 +202,8 @@ func TestSetupPath(t *testing.T) {
 			}
 			f.h.Setenv("PATH", bin)
 		}
-		f.stdin = "\nn\n"
-		if code := f.run("setup"); code != ExitOK || strings.Contains(f.stderr.String(), "not in your PATH") || f.h.Read(t, ".zshrc") != before {
+		f.stdin = "\n3\n"
+		if code := f.run("setup"); code != ExitOK || strings.Contains(f.stderr.String(), "Add it?") || f.h.Read(t, ".zshrc") != before {
 			t.Errorf("re-run (restarted %v): %d %s", restarted, code, f.stderr.String())
 		}
 	}
@@ -223,7 +223,7 @@ func TestSetupFirstRun(t *testing.T) {
 	if code := f.run("setup", "--first-run"); code != ExitOK || !strings.Contains(f.stderr.String(), "Later: ~/.local/bin/kubewarp setup") {
 		t.Errorf("declined: %d %s", code, f.stderr.String())
 	}
-	f.stdin = "\n\n\nn\n" // yes, PATH, prompt, no import
+	f.stdin = "\n\n\n3\n" // yes, PATH, prompt, no import
 	if code := f.run("setup", "--first-run"); code != ExitOK || !strings.Contains(f.h.Read(t, ".config/fish/conf.d/kubewarp.fish"), "set -gx PATH") {
 		t.Errorf("accepted: %d %s", code, f.stderr.String())
 	}
@@ -233,7 +233,7 @@ func TestSetupFirstRun(t *testing.T) {
 	}
 	// Set up earlier without PATH: it does not load, so offer to repair it.
 	f.run("setup", "--yes", "--add-path=false")
-	f.stdin = "\n\n\nn\n"
+	f.stdin = "\n\n\n3\n"
 	if code := f.run("setup", "--first-run"); code != ExitOK || !strings.Contains(f.h.Read(t, ".config/fish/conf.d/kubewarp.fish"), "set -gx PATH") {
 		t.Errorf("repair: %d %s", code, f.stderr.String())
 	}
@@ -280,12 +280,12 @@ func TestSetupPrompt(t *testing.T) {
 	}
 
 	f.interactive = true
-	f.stdin = "fancy\n4\n2\nn\n" // two invalid answers; arrow; no import
+	f.stdin = "fancy\n4\n2\n" // two invalid answers; arrow
 	if code := f.run("setup", "--shell", "zsh", "--prompt-right"); code != ExitOK {
 		t.Fatalf("setup: %d %s", code, f.stderr.String())
 	}
 	errOut := f.stderr.String()
-	for _, want := range []string{`"fancy": answer 1, 2 or 3`, `"4": answer`, shell.ArrowGlyph, "Choice [1]: "} {
+	for _, want := range []string{`"fancy": answer a number from 1 to 3`, `"4": answer`, shell.ArrowGlyph, "Choice [1]: "} {
 		if !strings.Contains(errOut, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, errOut)
 		}

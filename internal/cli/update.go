@@ -106,14 +106,14 @@ kubewarp's own config, cache and state. Your kubeconfigs (~/.kube) are never tou
 
 Shows what will be removed and asks first; without a terminal it needs --yes.`,
 		Args: cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error { return runUninstall(env, yes, purge) },
+		RunE: func(c *cobra.Command, _ []string) error { return runUninstall(c.Context(), env, yes, purge) },
 	}
 	c.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask")
 	c.Flags().BoolVar(&purge, "purge", false, "also remove kubewarp's config (cluster list), cache and state")
 	return c
 }
 
-func runUninstall(env Env, yes, purge bool) error {
+func runUninstall(ctx context.Context, env Env, yes, purge bool) error {
 	p, err := paths.FromEnv(env.Getenv)
 	if err != nil {
 		return err
@@ -162,7 +162,7 @@ func runUninstall(env Env, yes, purge bool) error {
 			return nil
 		}
 	}
-	if err := runSetup(env, setupFlags{yes: true, remove: true, opts: setup.Options{Name: shell.DefaultFn}}); err != nil {
+	if err := runSetup(ctx, env, setupFlags{yes: true, remove: true, opts: setup.Options{Name: shell.DefaultFn}}); err != nil {
 		return err
 	}
 	if purge {

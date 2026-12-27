@@ -85,6 +85,9 @@ func TestCheck(t *testing.T) {
 		{prod, "down", status.Unreachable, "DNS: api.prod.example.com does not resolve"},
 		{dev, "valid", status.Reachable, ""},
 		{dev, "expired", status.Expired, "Unauthorized"},
+		{prod, "anonymous", status.Expired, "not logged in"},
+		{prod, "forbidden", status.Expired, "system:anonymous"},
+		{dev, "nologin", status.Expired, "enter Username"},
 	}
 	for _, tt := range tests {
 		testutil.SetState(t, f.state, tt.cl.Name, tt.state)
@@ -156,7 +159,7 @@ func TestLogin(t *testing.T) {
 		t.Errorf("down: %+v", out)
 	}
 	testutil.SetState(t, f.state, "dev", "expired")
-	if out, _ := f.chk.Login(ctx, dev, quiet); out.Code != CodeAuth || !strings.Contains(out.Message, "OpenShift only") {
+	if out, _ := f.chk.Login(ctx, dev, quiet); out.Code != CodeAuth || !strings.Contains(out.Message, "no valid login") {
 		t.Errorf("kubernetes expired: %+v", out)
 	}
 }

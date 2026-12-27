@@ -258,6 +258,21 @@ func (s Store) Add(cl config.Cluster) error {
 	})
 }
 
+// AddServer adds a cluster known only by its API server: it writes a kubeconfig without
+// credentials (never over an existing file) and adds cl to the list.
+func (s Store) AddServer(cl config.Cluster, server string) error {
+	if err := s.CheckNewName(cl.Name); err != nil {
+		return err
+	}
+	if err := s.CreateFile(cl.Name, kubeconfig.ForServer(cl.Name, server)); err != nil {
+		return err
+	}
+	if err := s.Add(cl); err != nil {
+		return errors.Join(err, os.Remove(s.Paths.KubeConfig(cl.Name)))
+	}
+	return nil
+}
+
 // Template is the kubeconfig written for a new Kubernetes cluster that the user fills in.
 const Template = `apiVersion: v1
 kind: Config

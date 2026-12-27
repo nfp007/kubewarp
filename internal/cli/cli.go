@@ -2,9 +2,11 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,6 +56,8 @@ type Env struct {
 	ParentShell func() string
 	// Exe is the path kubewarp was started by ("" = unknown).
 	Exe string
+	// HTTP loads shared cluster lists (tests); nil = the default client.
+	HTTP *http.Client
 }
 
 // OSEnv returns the real process environment.
@@ -103,7 +107,7 @@ func (e exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
 func Run(args []string, env Env) int {
 	root := newRoot(env)
 	root.SetArgs(args)
-	err := root.Execute()
+	err := root.ExecuteContext(context.Background())
 	if err == nil {
 		return ExitOK
 	}
@@ -130,7 +134,7 @@ func newRoot(env Env) *cobra.Command {
 		// First run in a terminal: offer the shell setup.
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if env.Interactive && needsSetup(env) {
-				return firstRun(env)
+				return firstRun(cmd.Context(), env)
 			}
 			return cmd.Help()
 		},
@@ -214,6 +218,9 @@ func buildRows(p paths.Paths, cfg *config.Config) []menu.Row {
 		info, err := kubeconfig.Read(p.KubeConfig(cl.Name))
 		if err == nil {
 			r.Server = info.Server
+			if m, ok := check.MethodOf(info); ok && cl.Type != config.TypeOpenShift {
+				r.CanLogin, r.Login = m.CanLogin(), m.Label
+			}
 		}
 		if e, ok := status.Read(p.StatusDir(), cl.Name); ok {
 			r.State, r.Detail = e.State, e.Detail
