@@ -16,7 +16,7 @@ Status: **planned** = designed, not built · **in progress** · **done**.
 | Current marker | The selected cluster is marked at the start (`▶`) and end (`◀ current`) of its row. | done |
 | Search | `/` filters clusters by name as you type; Enter keeps the filter, Esc clears it. | done |
 | Prompt segment | `kubewarp prompt`: the selected cluster's name in its colour (`--style arrow` as a Powerline block, `--context` adds the kubeconfig context, `--fields` for theme segments), for fish, bash, zsh and starship. | done |
-| Prompt in setup | `kubewarp setup` asks for a prompt style (plain, arrow, none) and the context on the right; `kubewarp init` wraps the existing prompt (no prompt file is edited), keeps its exit status, joins arrows with oh-my-fish themes. Arrow: font check with links and an install command; no fonts installed. Powerlevel10k: no hook, a snippet in the docs. | done |
+| Prompt in setup | `kubewarp setup` shows the prompt styles (plain, arrow, none) as they will look and asks for one; `--prompt-right` adds the context on the right; `kubewarp init` wraps the existing prompt (no prompt file is edited), keeps its exit status, joins arrows with oh-my-fish themes. Arrow needs a Powerline or Nerd font (links in the docs; no fonts installed). Powerlevel10k: no hook, a snippet in the docs. | done |
 | oc / kubectl guard | While no cluster is selected, `oc` and `kubectl` refuse to run (help, completion, `version --client`, `--kubeconfig` stay allowed). `oc login` / `logout` drop the cached status. `--no-guard` turns it off. | done |
 
 ## Login and status
@@ -105,7 +105,7 @@ here; the arrow keys navigate.
 | Config file | `~/.config/kubewarp/config.yaml` for clusters and preferences; versioned schema. | done (clusters, keys) |
 | Key bindings | Every menu action can be bound to your own keys. | done (switch and manage menus) |
 | Config check | `kubewarp config check` (also run by `doctor`): unknown keys, invalid values, missing kubeconfigs, unknown key actions. Normal loading ignores unknown keys so an older kubewarp reads a newer config. | done |
-| Setup | `kubewarp setup` asks for the command name (default `kw`), detects fish, zsh and bash and asks per shell; offers the import; safe to re-run; `--yes` for scripts, `--remove` to undo. MCP registration follows with the MCP phase. | done (shells) |
+| Setup | The install script offers it; `kubewarp setup` sets up the shell it is run from (fish, zsh, bash). At most three questions: add the install directory to `PATH` (only if missing), prompt style, import (only while the list is empty). Safe to re-run; `--shell` for another shell, `--name` for another command name than `kw`, `--yes` for scripts, `--remove` to undo in every shell. MCP registration follows with the MCP phase. | done (shells) |
 | Profiles | `kubewarp setup --profile <file or URL>` applies a team's shared cluster list and settings. | planned |
 | Shells | fish, bash, zsh via `kubewarp init <shell> [--name kw]`. | done (menu verified in fish and bash; all three shells by automated end-to-end tests) |
 | Completions | `kw <TAB>`: clusters with API server, `none`, subcommands; cluster names after `login`/`check`. `kubewarp <TAB>`: all commands and flags. fish, bash, zsh. | done |
@@ -115,6 +115,7 @@ here; the arrow keys navigate.
 | Feature | What you get | Status |
 |---|---|---|
 | Update notice | One line when a newer release exists; checked at most daily, never slows you down. | planned |
-| `kubewarp update` | Download, verify and replace the binary, then migrate config and MCP entries. | planned |
+| `kubewarp update` | Download the latest release, verify its checksum and replace the binary; `--check` only looks. Points to `mise upgrade` for mise installs. | done |
+| `kubewarp uninstall` | Shows what will be removed and asks; removes the shell setup from every shell and the binary; `--purge` also config, cache and state. Kubeconfigs are never touched. | done |
 | Install script | `scripts/install.sh`: download, checksum check, install to `~/.local/bin`. | done |
-| Uninstall script | `scripts/uninstall.sh`, `--purge` removes config and cache. | done |
+| Uninstall script | `scripts/uninstall.sh`, `--purge` removes config, cache and state. | done |
