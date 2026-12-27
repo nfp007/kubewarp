@@ -1,6 +1,7 @@
 name: ci
 
 on:
+  workflow_dispatch: # scans the whole history for secrets; pushes scan only new commits
   push:
     branches: [main]
   pull_request:
