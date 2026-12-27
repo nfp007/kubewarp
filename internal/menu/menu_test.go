@@ -2,6 +2,7 @@ package menu
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -311,19 +312,26 @@ func TestUntrustedCertificateDialog(t *testing.T) {
 			t.Errorf("dialog lacks %q:\n%s", want, out)
 		}
 	}
+	// It starts on "change nothing": a second Enter pressed too fast accepts nothing.
+	if n := m.Handle("enter"); !n.done || len(resolved) != 0 || n.result.Message != "" {
+		t.Errorf("enter twice: %+v %v", n.result, resolved)
+	}
 	// Trust: the certificates shown are accepted, then the menu switches.
-	m = m.Handle("enter")
+	m = press(m, "down", "enter")
+	if m.result.Message != "prod: certificates accepted (added to the kubeconfig)" {
+		t.Errorf("message %q", m.result.Message)
+	}
 	if !m.done || m.result.Kind != Selected || m.result.Name != "prod" || !m.result.CertAnswered || !slices.Equal(resolved, []string{"prod trust abcd"}) {
 		t.Errorf("trust: done %v result %+v resolved %v", m.done, m.result, resolved)
 	}
 	// Insecure.
 	resolved = nil
-	if m = open().Handle("down").Handle("enter"); !m.done || !slices.Equal(resolved, []string{"prod insecure abcd"}) {
+	if m = press(open(), "up", "enter"); !m.done || !slices.Equal(resolved, []string{"prod insecure abcd"}) {
 		t.Errorf("insecure: %+v %v", m.result, resolved)
 	}
 	// Switch without changing anything.
 	resolved = nil
-	if m = open().Handle("down").Handle("down").Handle("enter"); !m.done || m.result.Name != "prod" || !m.result.CertAnswered || len(resolved) != 0 {
+	if m = open().Handle("enter"); !m.done || m.result.Name != "prod" || !m.result.CertAnswered || len(resolved) != 0 {
 		t.Errorf("switch without: %+v %v", m.result, resolved)
 	}
 	// Esc stays in the menu.
@@ -390,5 +398,46 @@ func TestUntrustedCertificateDialog(t *testing.T) {
 	}
 	if strings.Contains(out, "…") {
 		t.Errorf("something cut at 80 columns:\n%s", out)
+	}
+}
+
+// TestCertOnly is the certificate dialog without the menu (`kw <name>`, `kw login`).
+func TestCertOnly(t *testing.T) {
+	var got []string
+	var fail error
+	resolve := func(action string) error { got = append(got, action); return fail }
+	lower := CertPrompt{Lines: []string{"API server"}, Actions: []string{CertTrust, CertInsecure}}
+	again := CertPrompt{Lines: []string{"API server"}, Actions: []string{CertSecure}}
+	tests := []struct {
+		name    string
+		prompt  CertPrompt
+		keys    []string
+		want    []string
+		message string
+	}{
+		{"enter changes nothing", lower, []string{"enter"}, nil, ""},
+		{"esc", lower, []string{"esc"}, nil, ""},
+		{"ctrl+c", again, []string{"ctrl+c"}, nil, ""},
+		{"trust", lower, []string{"down", "enter"}, []string{CertTrust}, "prod: certificates accepted (added to the kubeconfig)"},
+		{"insecure", lower, []string{"up", "enter"}, []string{CertInsecure}, "prod: certificate checks switched off (insecure-skip-tls-verify)"},
+		{"secure is preselected", again, []string{"enter"}, []string{CertSecure}, "prod: certificate checks switched on again"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got = nil
+			m := CertOnly("prod", tt.prompt, resolve)
+			if out := strip(m); !strings.Contains(out, "API server") || strings.Contains(out, "switch to") {
+				t.Errorf("dialog:\n%s", out)
+			}
+			m = press(m, tt.keys...)
+			if !m.done || m.result.Kind != Cancelled || m.result.Message != tt.message || !slices.Equal(got, tt.want) {
+				t.Errorf("done %v result %+v actions %v", m.done, m.result, got)
+			}
+		})
+	}
+	// An action that fails keeps the dialog open and shows why.
+	fail = errors.New("kubeconfig is locked")
+	if m := press(CertOnly("prod", again, resolve), "enter"); m.done || !strings.Contains(strip(m), "kubeconfig is locked") {
+		t.Errorf("failure: done %v\n%s", m.done, strip(m))
 	}
 }

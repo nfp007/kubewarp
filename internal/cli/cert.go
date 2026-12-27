@@ -3,9 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
-	"io"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -61,122 +59,53 @@ func applyCert(ctx context.Context, store manage.Store, chk *check.Checker, cl c
 	return next, nil
 }
 
-// actionDone is the line printed after action.
-func actionDone(name, action string) string {
-	switch action {
-	case check.ActionTrust:
-		return name + ": certificates accepted (added to the kubeconfig)"
-	case check.ActionInsecure:
-		return name + ": certificate checks switched off (insecure-skip-tls-verify)"
-	case check.ActionRemove:
-		return name + ": accepted certificates removed"
+// certPrompt is the content of the certificate dialog.
+func certPrompt(cert check.Cert) menu.CertPrompt {
+	lines := cert.Describe()
+	if cert.Problem != "" {
+		lines = append(lines, cert.Problem)
 	}
-	return name + ": certificate checks switched on again"
+	return menu.CertPrompt{Lines: lines, Actions: cert.Actions, ID: cert.ID}
 }
 
-// resolveCert shows the certificates of a cluster on the terminal and asks what to do.
-// It returns the cluster as now configured and whether it changed. quiet: print nothing
-// when nothing can be done (a cluster with certificate checks off, checked on every
-// switch).
+// resolveCert opens the certificate dialog of a cluster on the terminal, without the
+// menu. It returns the cluster as now configured and whether it changed. When nothing
+// can be done it only prints why, or nothing if quiet (a cluster with certificate checks
+// off, checked on every switch).
 func resolveCert(ctx context.Context, env Env, store manage.Store, chk *check.Checker, cl config.Cluster, quiet bool) (config.Cluster, bool) {
 	w := env.Stderr
 	cert := chk.Certificate(ctx, cl)
-	if len(cert.Actions) == 0 && quiet {
-		return cl, false
-	}
-	for _, l := range cert.Describe() {
-		fmt.Fprintln(w, "  "+l)
-	}
+	pr := certPrompt(cert)
 	if len(cert.Actions) == 0 {
-		fmt.Fprintln(w, "  "+cert.Problem)
+		if !quiet {
+			for _, l := range pr.Lines {
+				fmt.Fprintln(w, "  "+l)
+			}
+		}
 		return cl, false
 	}
-	if cert.Problem != "" {
-		fmt.Fprintln(w, "  "+cert.Problem)
-	}
-	action := ""
-	switch {
-	case slices.Equal(cert.Actions, []string{check.ActionTrust, check.ActionInsecure}):
-		switch askChoice(env.Stdin, w, "What now? [t] trust these certificates  [i] allow insecure connections (no certificate check)  [n] nothing:") {
-		case "t":
-			action = check.ActionTrust
-		case "i":
-			action = check.ActionInsecure
+	next, changed := cl, false
+	res, err := env.RunMenu(menu.CertOnly(cl.Name, pr, func(action string) error {
+		ctx, cancel := context.WithTimeout(ctx, certTimeout)
+		defer cancel()
+		n, err := applyCert(ctx, store, chk, cl, cert, action)
+		if err == nil {
+			next, changed = n, true
 		}
-	case cert.Actions[0] == check.ActionTrust:
-		if askLine(env.Stdin, w, fmt.Sprintf("Trust these certificates for %s?", cl.Name), false) {
-			action = check.ActionTrust
-		}
-	case cert.Actions[0] == check.ActionInsecure:
-		if askLine(env.Stdin, w, fmt.Sprintf("Allow insecure connections (no certificate check) for %s?", cl.Name), false) {
-			action = check.ActionInsecure
-		}
-	case cert.Actions[0] == check.ActionRemove:
-		if askLine(env.Stdin, w, fmt.Sprintf("%s: the system trusts the servers now. Remove the certificates you accepted earlier?", cl.Name), true) {
-			action = check.ActionRemove
-		}
-	case cert.Actions[0] == check.ActionSecure:
-		if askLine(env.Stdin, w, fmt.Sprintf("%s: the system trusts the servers now. Switch certificate checks on again?", cl.Name), true) {
-			action = check.ActionSecure
-		}
-	}
-	if action == "" {
-		return cl, false
-	}
-	next, err := applyCert(ctx, store, chk, cl, cert, action)
+		return err
+	}))
 	if err != nil {
 		fmt.Fprintln(w, "kubewarp:", err)
-		return cl, false
 	}
-	fmt.Fprintln(w, actionDone(cl.Name, action))
-	return next, true
+	if res.Message != "" {
+		fmt.Fprintln(w, "✓", res.Message)
+	}
+	return next, changed
 }
 
-// readAnswer reads one line one byte at a time, so nothing after it is consumed (oc may
-// read the terminal next).
-func readAnswer(in io.Reader) string {
-	if in == nil {
-		return ""
-	}
-	var line []byte
-	b := make([]byte, 1)
-	for {
-		n, err := in.Read(b)
-		if n == 1 && b[0] != '\n' {
-			line = append(line, b[0])
-		}
-		if err != nil || (n == 1 && b[0] == '\n') {
-			break
-		}
-	}
-	return strings.ToLower(strings.TrimSpace(string(line)))
-}
-
-// askLine asks a yes/no question.
-func askLine(in io.Reader, w io.Writer, question string, def bool) bool {
-	hint := "[y/N]"
-	if def {
-		hint = "[Y/n]"
-	}
-	fmt.Fprintf(w, "%s %s ", question, hint)
-	switch readAnswer(in) {
-	case "y", "yes":
-		return true
-	case "n", "no":
-		return false
-	}
-	return def
-}
-
-// askChoice asks question and returns the first letter of the answer ("" = none).
-func askChoice(in io.Reader, w io.Writer, question string) string {
-	fmt.Fprintf(w, "%s ", question)
-	a := readAnswer(in)
-	if a == "" {
-		return ""
-	}
-	return a[:1]
-}
+// certTimeout limits a certificate action: the dialog waits for it, so it must not hang
+// on a login another shell is running.
+const certTimeout = 5 * time.Second
 
 // certOps gives the menu the certificate dialog. The certificates read for the dialog
 // are kept, so exactly those shown are accepted.
@@ -195,15 +124,10 @@ func certOps(store manage.Store, chk *check.Checker) (
 		mu.Lock()
 		shown[name] = cert
 		mu.Unlock()
-		lines := cert.Describe()
-		if cert.Problem != "" {
-			lines = append(lines, cert.Problem)
-		}
-		return menu.CertPrompt{Lines: lines, Actions: cert.Actions, ID: cert.ID}
+		return certPrompt(cert)
 	}
 	resolve = func(ctx context.Context, name, action, id string) error {
-		// The menu waits for this: do not hang on a login another shell is running.
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, certTimeout)
 		defer cancel()
 		mu.Lock()
 		cert, ok := shown[name]

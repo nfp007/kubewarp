@@ -504,10 +504,27 @@ func (m Model) readCert(name string) Model {
 // to offer is switched to at once.
 func (m Model) certDialog(name string, pr CertPrompt) Model {
 	m.flash = ""
-	row := m.row(name)
-	if len(pr.Actions) == 0 && row.State == "insecure" {
+	if len(pr.Actions) == 0 && m.row(name).State == "insecure" {
 		return m.finish(Result{Kind: Selected, Name: name, CertAnswered: true})
 	}
+	ctx, resolve := m.ctx(), m.ops.ResolveCert
+	return m.askCert(name, pr, "then switch to "+name+" · Esc stays here",
+		func(action string) error { return resolve(ctx, name, action, pr.ID) },
+		Result{Kind: Selected, Name: name, CertAnswered: true})
+}
+
+// CertOnly is a menu with nothing but the certificate dialog of name, for commands that
+// run without the menu (`kw <name>`, `kw login`). resolve carries out the action picked;
+// it is not called when the user changes nothing. The menu ends with the dialog.
+func CertOnly(name string, pr CertPrompt, resolve func(action string) error) Model {
+	m := Model{exitAfter: true}
+	return m.askCert(name, pr, "", resolve, Result{Kind: Cancelled})
+}
+
+// askCert opens the certificate dialog; the menu ends with res after any choice. It
+// starts on "change nothing" when the choices lower security, so that Enter pressed too
+// often accepts nothing.
+func (m Model) askCert(name string, pr CertPrompt, hint string, resolve func(action string) error, res Result) Model {
 	labels := map[string]string{
 		CertTrust:    "trust these certificates",
 		CertInsecure: "allow insecure connections (no certificate check)",
@@ -521,20 +538,34 @@ func (m Model) certDialog(name string, pr CertPrompt) Model {
 		}
 	}
 	opts = append(opts, option{value: "", label: "change nothing", style: plain})
-	title := name + ": server certificate not trusted"
+	title, cursor := name+": server certificate not trusted", len(opts)-1
 	if len(pr.Actions) > 0 && (pr.Actions[0] == CertRemove || pr.Actions[0] == CertSecure) {
-		title = name + ": the system trusts the servers now"
+		title, cursor = name+": the system trusts the servers now", 0
 	}
-	ctx, resolve := m.ctx(), m.ops.ResolveCert
 	return m.open(dialog{
-		title: title, body: pr.Lines, options: opts, hint: "then switch to " + name + " · Esc stays here",
+		title: title, body: pr.Lines, options: opts, cursor: cursor, hint: hint,
 		apply: func(m Model, v string) (Model, error) {
+			res := res
 			if v != "" {
-				if err := resolve(ctx, name, v, pr.ID); err != nil {
+				if err := resolve(v); err != nil {
 					return m, err
 				}
+				res.Message = certDone(name, v)
 			}
-			return m.finish(Result{Kind: Selected, Name: name, CertAnswered: true}), nil
+			return m.finish(res), nil
 		},
 	})
+}
+
+// certDone is the line shown after a certificate action.
+func certDone(name, action string) string {
+	switch action {
+	case CertTrust:
+		return name + ": certificates accepted (added to the kubeconfig)"
+	case CertInsecure:
+		return name + ": certificate checks switched off (insecure-skip-tls-verify)"
+	case CertRemove:
+		return name + ": accepted certificates removed"
+	}
+	return name + ": certificate checks switched on again"
 }

@@ -246,22 +246,22 @@ func TestUntrustedCertificate(t *testing.T) {
 
 	// No terminal: no question, exit 2, nothing written.
 	if code := f.run("login", "prod"); code != ExitUnreachable || !strings.Contains(f.stderr.String(), "untrusted") ||
-		strings.Contains(f.stderr.String(), "What now?") {
+		f.menuShown {
 		t.Fatalf("non-interactive: %d %s", code, f.stderr.String())
 	}
 	// Decided in the menu: the switch does not ask again, even on a terminal.
-	f.interactive, f.stdin = true, "t\n"
+	f.interactive = true
 	f.menuResult = menu.Result{Kind: menu.Selected, Name: "prod", CertAnswered: true}
-	if f.run("shell", "fish"); strings.Contains(f.stderr.String(), "What now?") || strings.Contains(configNames(t, f), "trusted:") {
+	if f.run("shell", "fish"); strings.Contains(f.menuFirst, "not trusted") || strings.Contains(configNames(t, f), "trusted:") {
 		t.Fatalf("asked again after the menu:\n%s", f.stderr.String())
 	}
 	f.menuResult = menu.Result{}
 
-	// Terminal, nothing chosen: nothing written.
-	f.stdin = "\n"
-	if code := f.run("login", "prod"); code != ExitUnreachable || !strings.Contains(f.stderr.String(), "OAuth server") ||
-		!strings.Contains(f.stderr.String(), "[t] trust these certificates  [i] allow insecure connections") {
-		t.Fatalf("nothing: %d %s", code, f.stderr.String())
+	// Terminal: the menu's dialog; Enter alone changes nothing.
+	f.menuKeys = []string{"enter"}
+	if code := f.run("login", "prod"); code != ExitUnreachable || !strings.Contains(f.menuFirst, "OAuth server") ||
+		!strings.Contains(f.menuFirst, "trust these certificates") || !strings.Contains(f.menuFirst, "allow insecure connections") {
+		t.Fatalf("nothing: %d %s\n%s", code, f.stderr.String(), f.menuFirst)
 	}
 	if strings.Contains(configNames(t, f), "trusted:") || strings.Contains(f.h.Read(t, ".kube/config.prod"), "certificate-authority-data") {
 		t.Fatal("nothing chosen, but something written")
@@ -269,7 +269,7 @@ func TestUntrustedCertificate(t *testing.T) {
 
 	// Trust: both certificates go into the kubeconfig, their fingerprints into the
 	// config; the old token is rejected, the browser login runs, the state is trusted.
-	f.stdin = "t\n"
+	f.menuKeys = []string{"down", "enter"}
 	code := f.run("login", "prod")
 	out := f.stderr.String()
 	if code != ExitOK || !strings.Contains(out, "certificates accepted") || !strings.Contains(out, "opening browser login") ||
@@ -289,11 +289,11 @@ func TestUntrustedOAuthInsecure(t *testing.T) {
 	testutil.SetState(t, f.state, "prod", "expired")
 	testutil.UntrustedOAuth(t, f.state, "prod")
 	f.interactive = true
-	f.stdinFile = answerFile(t, "i\n")
+	f.menuKeys = []string{"up", "enter"}
 	code := f.run("login", "prod")
 	out := f.stderr.String()
-	asked := strings.Index(out, "What now?")
-	if code != ExitOK || asked < 0 || strings.Index(out, "opening browser login") < asked ||
+	done := strings.Index(out, "✓ prod: certificate checks switched off")
+	if code != ExitOK || done < 0 || strings.Index(out, "opening browser login") < done ||
 		strings.Count(out, "opening browser login") != 1 || !strings.Contains(out, "(certificate checks off)") {
 		t.Fatalf("insecure: %d\n%s", code, out)
 	}
@@ -304,8 +304,8 @@ func TestUntrustedOAuthInsecure(t *testing.T) {
 		t.Errorf("config:\n%s", c)
 	}
 	// Later switches say nothing while the system does not trust the servers.
-	f.stdinFile = answerFile(t, "")
-	if code := f.run("login", "prod"); code != ExitOK || strings.Contains(f.stderr.String(), "API server") {
+	f.menuShown = false
+	if code := f.run("login", "prod"); code != ExitOK || f.menuShown || strings.Contains(f.stderr.String(), "API server") {
 		t.Errorf("quiet while insecure: %d %s", code, f.stderr.String())
 	}
 }
@@ -326,7 +326,7 @@ func TestAcceptedAPIOnly(t *testing.T) {
 	f.h.Write(t, ".config/kubewarp/config.yaml", cfg)
 
 	// Without a terminal: untrusted, and no browser login.
-	if code := f.run("login", "prod"); code != ExitUnreachable || !strings.Contains(f.stderr.String(), "OAuth server") ||
+	if code := f.run("login", "prod"); code != ExitUnreachable || f.menuShown || !strings.Contains(f.stderr.String(), "OAuth server") ||
 		strings.Contains(f.stderr.String(), "opening browser login") {
 		t.Fatalf("non-interactive: %d %s", code, f.stderr.String())
 	}
@@ -336,7 +336,7 @@ func TestAcceptedAPIOnly(t *testing.T) {
 	}
 	// With a terminal: trust, then one browser login.
 	f.interactive = true
-	f.stdinFile = answerFile(t, "t\n")
+	f.menuKeys = []string{"down", "enter"}
 	code := f.run("login", "prod")
 	out := f.stderr.String()
 	if code != ExitOK || strings.Count(out, "opening browser login") != 1 || !strings.Contains(out, "(accepted certificates)") {
@@ -385,21 +385,6 @@ func TestSecureAgain(t *testing.T) {
 	if e, ok := status.Read(p.StatusDir(), "prod"); ok {
 		t.Errorf("cached state kept: %+v", e)
 	}
-}
-
-// answerFile returns a file to use as stdin, holding answers.
-func answerFile(t *testing.T, answers string) *os.File {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "stdin")
-	if err := os.WriteFile(path, []byte(answers), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fh, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = fh.Close() })
-	return fh
 }
 
 func TestCertOpsShownCertificateOnly(t *testing.T) {

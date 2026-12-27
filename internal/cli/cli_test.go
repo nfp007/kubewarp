@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,15 +22,13 @@ type fixture struct {
 	menuResult     menu.Result
 	menuShown      bool
 	menuView       string
+	menuFirst      string // the menu as first shown, before menuKeys
 	// menuKeys, if set, are pressed in the menu (file changes happen; terminal actions
 	// do not run) and the menu's own result is returned instead of menuResult.
 	menuKeys    []string
 	state       string // fake oc/kubectl state dir
 	stdin       string // answers to setup questions
 	interactive bool
-	// stdinFile, if set, is the stdin instead of stdin: an *os.File is handed to child
-	// processes as it is, like a terminal, while a reader is copied (and emptied).
-	stdinFile *os.File
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -55,13 +52,9 @@ func (f *fixture) tools(t *testing.T, which ...string) {
 func (f *fixture) run(args ...string) int {
 	f.stdout.Reset()
 	f.stderr.Reset()
-	var stdin io.Reader = strings.NewReader(f.stdin)
-	if f.stdinFile != nil {
-		stdin = f.stdinFile
-	}
 	return Run(args, Env{
 		Environ:     f.h.Environ(),
-		Stdin:       stdin,
+		Stdin:       strings.NewReader(f.stdin),
 		Interactive: f.interactive,
 		Stdout:      &f.stdout,
 		Stderr:      &f.stderr,
@@ -75,6 +68,7 @@ func (f *fixture) run(args ...string) int {
 		RunMenu: func(m menu.Model) (menu.Result, error) {
 			f.menuShown = true
 			f.menuView = m.Render()
+			f.menuFirst = f.menuView
 			if f.menuKeys != nil {
 				for _, k := range f.menuKeys {
 					m = m.Handle(k)
