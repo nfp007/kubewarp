@@ -3,8 +3,11 @@
 Switch between kube configs from one menu, keep their login status fresh, and let AI
 assistants work on OpenShift clusters without stalling on expired tokens.
 
-> Status: early development, no release yet. Switching, status checks and browser logins
-> work. See [docs/features.md](docs/features.md).
+![kubewarp menu with six example clusters in different states](docs/images/menu.svg)
+
+> Status: early development; first release [v0.1.0](https://github.com/nfp007/kubewarp/releases).
+> Switching, status checks, browser logins and the prompt segment work. See
+> [docs/features.md](docs/features.md).
 
 ## Install
 
@@ -13,7 +16,8 @@ curl -fsSL https://raw.githubusercontent.com/nfp007/kubewarp/main/scripts/instal
 kubewarp setup                        # asks per detected shell (fish, zsh, bash), offers the import
 ```
 
-Open a new shell; `kw` is ready.
+Open a new shell; `kw` is ready. Setup also offers the selected cluster in your prompt, in
+its colour ([Prompt](docs/install.md#prompt)).
 
 ## Use
 
@@ -29,6 +33,10 @@ Open a new shell; `kw` is ready.
 | `kw list` | clusters with status |
 | `kw import` | add new kubeconfig files |
 | `kw doctor` | check the setup; shows how to install missing `oc` / `kubectl` |
+
+A cluster whose server certificate is not trusted (for example one still being set up)
+shows `untrusted`; Enter on it lets you trust its certificates or allow insecure
+connections for that cluster only ([details](docs/features.md)).
 
 Linux and macOS, amd64 and arm64. Needs `oc` (OpenShift) and/or `kubectl` (Kubernetes);
 `kubewarp doctor` checks them. Details: [docs/install.md](docs/install.md).
@@ -53,6 +61,13 @@ mise run build      # bin/kubewarp
 mise run test
 mise run lint
 mise run snapshot   # local release build into dist/
+mise run screenshot # docs/images/menu.svg from made-up clusters
+```
+
+Release: tag and push, CI builds and publishes the archives.
+
+```sh
+git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0
 ```
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/)
