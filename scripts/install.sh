@@ -2,7 +2,7 @@
 # Install kubewarp from a GitHub release.
 #
 #   curl -fsSL https://raw.githubusercontent.com/nfp007/kubewarp/main/scripts/install.sh | bash
-#   curl -fsSL .../install.sh | bash -s -- --version v0.1.0 --dir /usr/local/bin
+#   curl -fsSL .../install.sh | bash -s -- --version v0.2.0 --dir /usr/local/bin
 #
 # Downloads the archive for this OS and CPU, verifies it against checksums.txt and
 # installs the binary. Works with the bash 3.2 that ships with macOS.

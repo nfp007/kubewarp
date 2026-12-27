@@ -22,7 +22,7 @@ release's `checksums.txt` and installs the binary to `~/.local/bin`.
 Pass options through the pipe with `bash -s --`:
 
 ```sh
-curl -fsSL .../install.sh | bash -s -- --version v0.1.0 --dir /usr/local/bin
+curl -fsSL .../install.sh | bash -s -- --version v0.2.0 --dir /usr/local/bin
 ```
 
 ### Other ways

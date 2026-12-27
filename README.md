@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/logo.png" alt="kubewarp logo" width="200">
+</p>
+
 # kubewarp
 
 Switch between kube configs from one menu, keep their login status fresh, and let AI
@@ -5,7 +9,7 @@ assistants work on OpenShift clusters without stalling on expired tokens.
 
 ![kubewarp menu with six example clusters in different states](docs/images/menu.svg)
 
-> Status: early development; first release [v0.1.0](https://github.com/nfp007/kubewarp/releases).
+> Status: early development; see the [latest release](https://github.com/nfp007/kubewarp/releases/latest).
 > Switching, status checks, browser logins and the prompt segment work. See
 > [docs/features.md](docs/features.md).
 
