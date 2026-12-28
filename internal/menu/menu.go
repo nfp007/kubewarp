@@ -124,6 +124,8 @@ type Model struct {
 	keys      keymap.Map
 	ops       *Ops
 	busy      map[string]string // row name → busyCheck / busyLogin
+	spinning  bool              // a tick for the icon is on its way
+	frame     int               // of the icon
 	pending   []string          // logins requested by Handle, started by Update
 	warnings  []string
 	cursor    int // index into visible()
@@ -163,6 +165,7 @@ func New(rows []Row, current string, keys keymap.Map, ops *Ops) Model {
 			m.busy[r.Name] = busyCheck
 		}
 	}
+	m.spinning = len(m.busy) > 0 // Init starts it
 	return m
 }
 
@@ -414,6 +417,9 @@ func (m Model) loginInTerminal(name, reason string) tea.Cmd {
 // Init implements tea.Model: starts the checks of stale rows.
 func (m Model) Init() tea.Cmd {
 	var cmds []tea.Cmd
+	if m.spinning {
+		cmds = append(cmds, tick())
+	}
 	for _, r := range m.rows {
 		if m.busy[r.Name] == busyCheck {
 			cmds = append(cmds, m.run(r.Name, busyCheck))
@@ -461,6 +467,7 @@ func (m Model) WithTitle(t string) Model {
 // Update implements tea.Model.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
+	next, cmd = next.spin(msg, cmd)
 	next.offset = next.windowStart(next.listRows())
 	return next, cmd
 }

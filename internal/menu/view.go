@@ -31,7 +31,8 @@ import (
 // DefaultTitle is shown in the top border unless WithTitle sets another.
 const DefaultTitle = "kubewarp — switch kube config"
 
-const stateWidth = len("unreachable")
+// stateWidth fits the longest state and the icon of a running check before it.
+const stateWidth = len("unreachable") + 2
 
 // paneMinWidth is the inner width from which the detail pane sits beside the list.
 const paneMinWidth = 100
@@ -132,13 +133,9 @@ func pad(s string, w int) string {
 func (m Model) stateText(r Row) string {
 	switch m.busy[r.Name] {
 	case busyLogin:
-		return "login…"
+		return "login"
 	case busyCheck:
-		st := r.State
-		if st == "" {
-			st = "…"
-		}
-		return pad(st, stateWidth-2) + " ⟳"
+		return r.State // the last known one
 	}
 	switch {
 	case r.State == "" && r.Detail != "":
@@ -147,6 +144,16 @@ func (m Model) stateText(r Row) string {
 		return "…"
 	}
 	return r.State
+}
+
+// stateSegs is the status column of a row: the turning icon while a check or login runs,
+// else its place, then the state.
+func (m Model) stateSegs(r Row, colored bool) []seg {
+	icon := seg{style: plain, text: " "}
+	if m.busy[r.Name] != "" {
+		icon = seg{yellow, m.spinner(), true}
+	}
+	return []seg{icon, {m.stateStyle(r), " " + pad(m.stateText(r), stateWidth-2), colored}}
 }
 
 func (m Model) stateStyle(r Row) lipgloss.Style {
@@ -195,7 +202,9 @@ func (m Model) rowLine(e entry, vi int) string {
 	segs = append(segs,
 		seg{ColorStyle(r.Color), pad(r.Name, wName), true},
 		seg{style: plain, text: "  "},
-		seg{m.stateStyle(r), pad(m.stateText(r), stateWidth), stateColored},
+	)
+	segs = append(segs, m.stateSegs(r, stateColored)...)
+	segs = append(segs,
 		seg{style: plain, text: "  " + pad(TypeText(typeLabel(r.Type), r.Login), wType) + "  " + displayServer(r.Server)},
 	)
 	if r.Name == m.current {
@@ -217,7 +226,7 @@ func (m Model) columnHeader() string {
 	if m.numbered() {
 		indent += "    "
 	}
-	return indent + dim.Render(pad("CONFIG", wName)+"  "+pad("STATUS", stateWidth)+"  "+pad("TYPE", wType)+"  SERVER")
+	return indent + dim.Render(pad("CONFIG", wName)+"  "+pad("  STATUS", stateWidth)+"  "+pad("TYPE", wType)+"  SERVER")
 }
 
 // leftWidth is the width of the list column beside the detail box (45 %, as the

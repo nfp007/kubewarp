@@ -111,8 +111,8 @@ kw none       # done: no cluster selected
 | `e` | manage clusters |
 | Esc, `q` | leave without switching |
 
-The menu opens at once with the last known status. Rows marked `⟳` are being checked and
-update by themselves.
+The menu opens at once with the last known status. A turning icon (`⠹`) before the
+status means that a check or login is running; the row updates by itself.
 
 ## Commands
 
