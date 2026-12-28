@@ -258,3 +258,49 @@ func TestImportSingleKubeconfig(t *testing.T) {
 		}
 	}
 }
+
+// The new login has the name of an unused old one: both stay, and importing the file
+// again changes nothing.
+func TestImportLoginNameTaken(t *testing.T) {
+	f := newFixture(t)
+	f.h.Write(t, ".kube/config.dev", `apiVersion: v1
+kind: Config
+clusters: [{name: dev, cluster: {server: "https://dev.example.com"}}]
+contexts: [{name: dev, context: {cluster: dev, user: me}}]
+current-context: dev
+users: [{name: me, user: {}}, {name: admin, user: {token: old}}]
+`)
+	if code := f.run("import"); code != 0 {
+		t.Fatal(f.stderr.String())
+	}
+	had := names(t, f)
+	file := func(token string) string {
+		return f.h.Write(t, "dl/dev.yaml", `apiVersion: v1
+kind: Config
+clusters: [{name: dev, cluster: {server: "https://dev.example.com"}}]
+contexts: [{name: dev, context: {cluster: dev, user: admin}}]
+current-context: dev
+users: [{name: admin, user: {token: `+token+`}}]
+`)
+	}
+	if code := f.run("import", "--yes", file("new")); code != 0 || !strings.Contains(f.stderr.String(), "1 login updated") {
+		t.Fatalf("%d\n%s", code, f.stderr.String())
+	}
+	dev := filepath.Join(f.h.Dir, ".kube/config.dev")
+	first, _ := os.ReadFile(dev)
+	for _, s := range []string{"name: admin", "token: old", "token: new"} {
+		if n := strings.Count(string(first), s); n != 1 {
+			t.Errorf("%q is there %d times:\n%s", s, n, first)
+		}
+	}
+	// The same file again, then with a new token: --yes neither adds nor replaces.
+	for token, want := range map[string]string{"new": "you have it with this login", "newer": "you have this server as dev"} {
+		code := f.run("import", "--yes", file(token))
+		if out := f.stderr.String(); code != 0 || !strings.Contains(out, want) || !strings.Contains(out, "nothing to add") {
+			t.Errorf("%s: %d\n%s", token, code, out)
+		}
+		if again, _ := os.ReadFile(dev); string(again) != string(first) || !slices.Equal(names(t, f), had) {
+			t.Errorf("%s: changed: %v\n%s", token, names(t, f), again)
+		}
+	}
+}

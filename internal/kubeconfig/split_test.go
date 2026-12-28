@@ -1,10 +1,13 @@
 package kubeconfig_test
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v4"
 
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/testutil"
@@ -150,5 +153,63 @@ users: [{name: shared, user: {token: old}}]
 	}
 	if p, err := kubeconfig.Current(none); err != nil || !p.SameLogin(parts[0]) || p.SameLogin(parts[1]) {
 		t.Errorf("%+v %v", p, err)
+	}
+}
+
+// An unused entry may already have the name of the new login: clients refuse a file with
+// two users of one name, and the old login must not get lost.
+func TestSetLoginNameTaken(t *testing.T) {
+	h := testutil.NewHome(t)
+	head := func(server, user string) string {
+		return `apiVersion: v1
+kind: Config
+clusters: [{name: dev, cluster: {server: "` + server + `"}}]
+contexts: [{name: dev, context: {cluster: dev` + user + `}}]
+current-context: dev
+`
+	}
+	const server = "https://dev.example.com"
+	parts, err := kubeconfig.Split(h.Write(t, "new", head(server, ", user: admin")+"users: [{name: admin, user: {token: new}}]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, tc := range map[string]struct {
+		user, users string
+		want        map[string]string // name → token
+		current     string
+	}{
+		"free":       {", user: me", "[{name: me, user: {}}]", map[string]string{"admin": "new"}, "admin"},
+		"same name":  {", user: admin", "[{name: admin, user: {token: old}}]", map[string]string{"admin": "new"}, "admin"},
+		"taken":      {", user: me", "[{name: me, user: {}}, {name: admin, user: {token: old}}]", map[string]string{"me": "new", "admin": "old"}, "me"},
+		"taken, 1st": {", user: me", "[{name: admin, user: {token: old}}, {name: me, user: {}}]", map[string]string{"me": "new", "admin": "old"}, "me"},
+		"no entry":   {", user: me", "[{name: admin, user: {token: old}}]", map[string]string{"me": "new", "admin": "old"}, "me"},
+		// A context without a user needs a name that is free.
+		"no user": {"", "[{name: admin, user: {token: old}}, {name: admin-2, user: {token: old2}}]", map[string]string{"admin": "old", "admin-2": "old2", "admin-3": "new"}, "admin-3"},
+	} {
+		path := h.Write(t, "c", head(server, tc.user)+"users: "+tc.users+"\n")
+		if err := kubeconfig.SetLogin(path, parts[0]); err != nil {
+			t.Errorf("%s: %v", what, err)
+			continue
+		}
+		data, _ := os.ReadFile(path)
+		var f struct {
+			Users []struct {
+				Name string
+				User struct{ Token string }
+			}
+		}
+		if err := yaml.Unmarshal(data, &f); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, u := range f.Users {
+			got[u.Name] = u.User.Token
+		}
+		if len(f.Users) != len(tc.want) || !maps.Equal(got, tc.want) {
+			t.Errorf("%s: users %+v, want %v", what, f.Users, tc.want)
+		}
+		if p, err := kubeconfig.Current(path); err != nil || p.Info.User != tc.current || !p.SameLogin(parts[0]) {
+			t.Errorf("%s: current login %+v %v", what, p.Info, err)
+		}
 	}
 }

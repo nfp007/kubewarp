@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
@@ -207,13 +208,22 @@ func SetLogin(path string, p Part) error {
 		}
 		users.Style &^= yaml.FlowStyle
 		// With the name of the login a later import finds it again. A user that other
-		// contexts may share keeps its name.
-		if info.Contexts == 1 && p.Info.User != "" {
-			for _, c := range entries(root, "contexts", "context") {
-				setValue(c.body, "user", scalar(p.Info.User))
-			}
-			setValue(entry, "name", scalar(p.Info.User))
+		// contexts may share keeps its name, and so does one if an unused entry has the new
+		// name already: the clients refuse a file with two users of one name.
+		name := p.Info.User
+		taken := func() bool {
+			return slices.ContainsFunc(users.Content, func(e *yaml.Node) bool { return e != entry && str(e, "name") == name })
 		}
+		if info.Contexts != 1 || name == "" || info.User != "" && taken() {
+			return nil
+		}
+		for i := 2; taken(); i++ { // the context has no user whose name could stay
+			name = p.Info.User + "-" + strconv.Itoa(i)
+		}
+		for _, c := range entries(root, "contexts", "context") {
+			setValue(c.body, "user", scalar(name))
+		}
+		setValue(entry, "name", scalar(name))
 		return nil
 	})
 }
