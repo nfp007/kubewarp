@@ -12,8 +12,8 @@ a backend service plus a UI client.
 
 ## Decision
 
-1. **One binary.** The menu, the CLI, the MCP proxy (`kubewarp mcp serve`) and the login
-   flow are subcommands of `kubewarp`.
+1. **One binary.** The menu, the CLI, the MCP proxy (`kubewarp mcp serve`, planned) and the
+   login flow are subcommands of `kubewarp`.
 2. **Shared core, thin front ends.** Front ends only translate input and output; all logic
    lives in shared packages.
 
@@ -22,9 +22,17 @@ a backend service plus a UI client.
    | `internal/config` | config file, schema version, validation |
    | `internal/kubeconfig` | reads per-cluster kubeconfigs |
    | `internal/importer` | adopts existing kubeconfig files |
+   | `internal/profile` | shared cluster lists |
+   | `internal/manage` | changes to the cluster list and its files |
+   | `internal/check` | status checks, logins, certificates, login programs |
+   | `internal/tlscert`, `internal/diagnose`, `internal/tools` | certificates, network diagnosis, finding programs |
    | `internal/status` | status cache (files) |
    | `internal/keymap` | named actions → keys |
    | `internal/shell` | shell integration code |
+   | `internal/setup` | shell startup files |
+   | `internal/selfupdate` | finding and verifying releases |
+   | `internal/clean`, `internal/palette` | safe text, colours |
+   | `internal/flock`, `internal/fsutil`, `internal/paths` | locks, atomic writes, file locations |
    | `internal/menu` | menu front end |
    | `internal/cli` | command front end |
    | `internal/mcp` (planned) | MCP front end |

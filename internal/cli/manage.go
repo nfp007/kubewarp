@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/nfp007/kubewarp/internal/check"
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/importer"
 	"github.com/nfp007/kubewarp/internal/keymap"
@@ -96,7 +97,8 @@ func newManager(env Env, p paths.Paths, store manage.Store, chk *check.Checker) 
 			out := menu.Details{
 				File: d.File, LinkTarget: d.LinkTarget, Dangling: d.Dangling,
 				Type: d.Type, Login: check.Label(d.Type, d.Info), Color: d.Color, Order: d.Order, Of: d.Of,
-				Server: d.Info.Server, User: d.Info.User, Context: d.Info.Context, Contexts: d.Info.Contexts,
+				Server: clean.Line(d.Info.Server), User: clean.Line(d.Info.User), Context: clean.Line(d.Info.Context), Contexts: d.Info.Contexts,
+				Program: d.Info.Program(),
 			}
 			if servers := mcp(); servers != nil {
 				out.MCP = append([]string{}, servers[d.File]...) // empty, not nil: "none"
@@ -105,7 +107,7 @@ func newManager(env Env, p paths.Paths, store manage.Store, chk *check.Checker) 
 				out.State, out.StateDetail, out.Checked = d.Status.State, d.Status.Detail, d.Status.Checked
 			}
 			if d.InfoErr != nil && !d.Dangling {
-				out.Problem = strings.TrimPrefix(d.InfoErr.Error(), d.File+": ")
+				out.Problem = clean.Line(strings.TrimPrefix(d.InfoErr.Error(), d.File+": "))
 			}
 			return out, nil
 		},
@@ -116,7 +118,7 @@ func newManager(env Env, p paths.Paths, store manage.Store, chk *check.Checker) 
 			info, _ := kubeconfig.Read(p.KubeConfig(name))
 			return info.Server
 		},
-		SetServer: store.SetServer,
+		SetServer: func(name, server string) error { return setServer(store, chk, name, server) },
 		Rename:    store.Rename,
 		Delete:    store.Delete,
 		Move:      store.Move,
@@ -150,7 +152,7 @@ func newManager(env Env, p paths.Paths, store manage.Store, chk *check.Checker) 
 			return runAttached(editorCmd(env, p.KubeConfig(name)), in, out)
 		},
 		Create: func(ctx context.Context, nc menu.NewCluster, in io.Reader, out io.Writer) error {
-			return createCluster(ctx, env, p, store, chk, nc, in, out)
+			return createCluster(ctx, termEnv(in, out), p, store, nc)
 		},
 	}
 }
@@ -162,24 +164,13 @@ func unlisted(p paths.Paths, store manage.Store) []menu.Unlisted {
 	if err != nil {
 		return nil
 	}
-	pend, err := importer.Pending(cfg, p.KubeDir)
+	found, err := importer.Scan(cfg, p.KubeDir, store.Reserved)
 	if err != nil {
 		return nil
 	}
-	out := make([]menu.Unlisted, 0, len(pend))
-	for _, cl := range pend {
-		u := menu.Unlisted{Name: cl.Name, Type: cl.Type, Color: cl.Color}
-		file := p.KubeConfig(cl.Name)
-		info, err := kubeconfig.Read(file)
-		switch {
-		case slices.Contains(store.Reserved, cl.Name):
-			u.Problem = "the name is reserved for a command (rename the file)"
-		case err != nil:
-			u.Problem = strings.TrimPrefix(err.Error(), file+": ")
-		default:
-			u.Server = info.Server
-		}
-		out = append(out, u)
+	out := make([]menu.Unlisted, 0, len(found))
+	for _, f := range found {
+		out = append(out, menu.Unlisted{Name: f.Name, Type: f.Type, Color: f.Color, Server: clean.Line(f.Server), Problem: f.Problem})
 	}
 	return out
 }
@@ -214,37 +205,47 @@ func mcpServers(env Env) map[string][]string {
 	return out
 }
 
-// createCluster writes the kubeconfig of a new cluster and adds it to the list. On
-// failure, a kubeconfig this run created is removed again.
-func createCluster(ctx context.Context, env Env, p paths.Paths, store manage.Store, chk *check.Checker,
-	nc menu.NewCluster, in io.Reader, out io.Writer,
-) (err error) {
+// createCluster adds a new cluster with its kubeconfig. env is the terminal. If a step
+// fails, what this run created is removed again.
+func createCluster(ctx context.Context, env Env, p paths.Paths, store manage.Store, nc menu.NewCluster) (err error) {
+	out := env.Stderr
 	if err := store.CheckNewName(nc.Name); err != nil {
 		return err
 	}
 	file := p.KubeConfig(nc.Name)
+	cl := config.Cluster{Name: nc.Name, Type: nc.Type, Color: nc.Color}
+	undo := func() error { return nil } // nothing created yet
 	defer func() {
 		if err != nil {
-			if rerr := os.Remove(file); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-				err = fmt.Errorf("%w; removing %s failed: %w", err, file, rerr)
+			if uerr := undo(); uerr != nil {
+				err = fmt.Errorf("%w; removing %s failed: %w", err, file, uerr)
 			}
 		}
 	}()
+	removeFile := func() error { return store.DiscardFile(nc.Name) }
 	switch {
 	case nc.Type == config.TypeOpenShift:
-		fmt.Fprintf(out, "%s: browser login to %s (oc login -w)\n", nc.Name, nc.URL)
-		if err := os.MkdirAll(p.KubeDir, 0o700); err != nil {
+		// Listed before the login: an untrusted certificate is then decided in kubewarp's
+		// own dialog, which shows the fingerprints, and not in oc's.
+		if err := store.AddServer(cl, nc.URL); err != nil {
 			return err
 		}
-		if err := chk.LoginNew(ctx, nc.Name, nc.URL, check.IO{Stdin: in, Stdout: out, Stderr: out}); err != nil {
+		undo = func() error {
+			// Not if another process has put a different cluster there meanwhile.
+			if info, err := kubeconfig.Read(file); err == nil && info.Server != nc.URL {
+				return nil
+			}
+			return store.Delete(nc.Name)
+		}
+		cfg, err := store.Load()
+		if err != nil {
 			return err
 		}
-		if _, err := os.Stat(file); err != nil {
-			return fmt.Errorf("oc login wrote no kubeconfig: %w", err)
+		if runLogin(ctx, env, p, cfg, cl) != check.CodeOK {
+			return errors.New("the login did not succeed")
 		}
-		if err := os.Chmod(file, 0o600); err != nil {
-			return err
-		}
+		fmt.Fprintf(out, "✓ created %s (%s)\n", menu.ColorStyle(nc.Color).Render(nc.Name), nc.Type)
+		return nil
 	case nc.CopyFrom != "":
 		data, err := os.ReadFile(expandHome(env, nc.CopyFrom))
 		if err != nil {
@@ -253,15 +254,17 @@ func createCluster(ctx context.Context, env Env, p paths.Paths, store manage.Sto
 		if err := store.CreateFile(nc.Name, data); err != nil {
 			return err
 		}
+		undo = removeFile
 	default:
 		if err := store.CreateFile(nc.Name, []byte(manage.Template)); err != nil {
 			return err
 		}
-		if err := runAttached(editorCmd(env, file), in, out); err != nil {
+		undo = removeFile
+		if err := runAttached(editorCmd(env, file), env.Stdin, out); err != nil {
 			return fmt.Errorf("editor: %w", err)
 		}
 	}
-	if err := store.Add(config.Cluster{Name: nc.Name, Type: nc.Type, Color: nc.Color}); err != nil {
+	if err := store.Add(cl); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "✓ created %s (%s)\n", menu.ColorStyle(nc.Color).Render(nc.Name), nc.Type)

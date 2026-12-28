@@ -13,20 +13,40 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 )
 
 // Result describes what Import changed.
 type Result struct {
-	Added   []config.Cluster // appended to the config, in order
-	Missing []string         // in the config, but their kubeconfig file is gone
+	Added   []config.Cluster  // appended to the config, in order
+	Missing []string          // in the config, but their kubeconfig file is gone
+	Skipped []Found           // not added, see Problem and Backup
+	Program map[string]string // the login programs of the added ones, by name
 }
 
-// Import appends every kubeconfig in kubeDir that cfg does not list yet (see Pending)
-// and reports the listed clusters whose kubeconfig file is gone.
-func Import(cfg *config.Config, kubeDir string) (Result, error) {
-	names, err := kubeconfig.Discover(kubeDir, config.ValidName)
+// Found is a config.<name> file that the cluster list does not have.
+type Found struct {
+	config.Cluster
+	Server  string
+	Program string // the login program its kubeconfig runs
+	Problem string // why it cannot be added
+	Backup  bool   // named like a backup copy: added only when the user picks it
+}
+
+// Reason says why Import leaves the file out, "" if it does not.
+func (f Found) Reason() string {
+	if f.Problem == "" && f.Backup {
+		return "looks like a backup copy; to add it anyway, use the manage menu"
+	}
+	return f.Problem
+}
+
+// Import appends the kubeconfigs in kubeDir that cfg does not list yet (see Scan) and
+// reports those it left out and the listed clusters whose kubeconfig file is gone.
+func Import(cfg *config.Config, kubeDir string, reserved []string) (Result, error) {
+	found, names, err := scan(cfg, kubeDir, reserved)
 	if err != nil {
 		return Result{}, err
 	}
@@ -36,53 +56,86 @@ func Import(cfg *config.Config, kubeDir string) (Result, error) {
 			res.Missing = append(res.Missing, cl.Name)
 		}
 	}
-	res.Added = pending(cfg, kubeDir, names)
+	for _, f := range found {
+		if f.Reason() != "" {
+			res.Skipped = append(res.Skipped, f)
+			continue
+		}
+		res.Added = append(res.Added, f.Cluster)
+		if f.Program != "" {
+			if res.Program == nil {
+				res.Program = map[string]string{}
+			}
+			res.Program[f.Name] = f.Program
+		}
+	}
 	cfg.Clusters = append(cfg.Clusters, res.Added...)
 	return res, nil
 }
 
-// Pending returns the kubeconfigs in kubeDir that cfg does not list, as clusters, without
-// changing cfg. Order: names in the legacy order file first, then alphabetical. Type:
-// legacy meta file, else guessed from the server URL. Colour: legacy colour file, else
-// the default.
-func Pending(cfg *config.Config, kubeDir string) ([]config.Cluster, error) {
-	names, err := kubeconfig.Discover(kubeDir, config.ValidName)
-	if err != nil {
-		return nil, err
-	}
-	return pending(cfg, kubeDir, names), nil
+// Scan returns the config.<name> files in kubeDir that cfg does not list, without
+// changing cfg. reserved are the names no cluster can have. Order: names in the legacy
+// order file first, then alphabetical. Type: legacy meta file, else guessed from the
+// server URL. Colour: legacy colour file, else the default.
+func Scan(cfg *config.Config, kubeDir string, reserved []string) ([]Found, error) {
+	found, _, err := scan(cfg, kubeDir, reserved)
+	return found, err
 }
 
-func pending(cfg *config.Config, kubeDir string, names []string) []config.Cluster {
+// backup reports whether name is that of a copy: config.bak, config.prod.old, …
+func backup(name string) bool {
+	switch name[strings.LastIndexByte(name, '.')+1:] {
+	case "bak", "backup", "old", "orig", "save", "swp", "tmp":
+		return true
+	}
+	return false
+}
+
+// scan also returns the names of all files, listed ones included.
+func scan(cfg *config.Config, kubeDir string, reserved []string) (found []Found, names []string, err error) {
+	names, err = kubeconfig.Discover(kubeDir)
+	if err != nil {
+		return nil, nil, err
+	}
 	types := readKV(filepath.Join(kubeDir, ".config_meta"))
 	colors := readKV(filepath.Join(kubeDir, ".config_colors"))
 	order := readLines(filepath.Join(kubeDir, ".config_order"))
-	var out []config.Cluster
 	for _, name := range ordered(names, order) {
 		if _, ok := cfg.Find(name); ok {
 			continue
 		}
-		cl := config.Cluster{
-			Name:  name,
-			Type:  typeOf(types[name], filepath.Join(kubeDir, "config."+name)),
-			Color: colors[name],
+		file := filepath.Join(kubeDir, "config."+name)
+		info, readErr := kubeconfig.Read(file)
+		f := Found{
+			Cluster: config.Cluster{Name: name, Type: typeOf(types[name], info.Server), Color: colors[name]},
+			Server:  info.Server,
+			Program: info.Program(),
+			Backup:  backup(name),
 		}
-		if !slices.Contains(config.Colors, cl.Color) {
-			cl.Color = config.DefaultColor
+		if !slices.Contains(config.Colors, f.Color) {
+			f.Color = config.DefaultColor
 		}
-		out = append(out, cl)
+		switch nameErr := config.CheckNewName(name); {
+		case nameErr != nil:
+			f.Name, f.Problem = clean.Line(name), nameErr.Error()
+		case slices.Contains(reserved, name):
+			f.Problem = "the name is reserved for a command (rename the file)"
+		case readErr != nil:
+			f.Problem = clean.Line(strings.TrimPrefix(readErr.Error(), file+": "))
+		}
+		found = append(found, f)
 	}
-	return out
+	return found, names, nil
 }
 
-func typeOf(legacy, path string) string {
+func typeOf(legacy, server string) string {
 	switch legacy {
 	case config.TypeOpenShift:
 		return config.TypeOpenShift
 	case "k8s", config.TypeKubernetes:
 		return config.TypeKubernetes
 	}
-	if info, err := kubeconfig.Read(path); err == nil && kubeconfig.LooksLikeOpenShift(info.Server) {
+	if kubeconfig.LooksLikeOpenShift(server) {
 		return config.TypeOpenShift
 	}
 	return config.TypeKubernetes

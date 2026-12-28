@@ -17,7 +17,8 @@ type Method struct {
 	Provider string
 	// Label is shown behind the cluster type: eks, gke, aks or oidc.
 	Label string
-	// Programs must be installed: the one the kubeconfig names, and what it calls.
+	// Programs: the one the kubeconfig names, which every check needs, then those that
+	// only a login needs for certain.
 	Programs []string
 	// Command logs in; nil if the program does it itself (Self) or cannot.
 	Command []string

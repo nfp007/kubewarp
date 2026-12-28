@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/nfp007/kubewarp/internal/clean"
 )
 
 // External programs.
@@ -60,6 +62,7 @@ var loginPrograms = map[string][2]string{
 
 // InstallHint returns install instructions for tool on the given platform (GOOS, GOARCH).
 func InstallHint(tool, goos, goarch string) string {
+	tool = clean.Line(tool) // may come from a kubeconfig
 	var b strings.Builder
 	switch tool {
 	case OC:

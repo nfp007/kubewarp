@@ -70,8 +70,9 @@ func TestCreateCluster(t *testing.T) {
 		t.Fatal("failed create left a kubeconfig or an entry")
 	}
 
-	// OpenShift, login works: oc writes the kubeconfig; mode 0600; entry added.
+	// OpenShift, login works: kubeconfig with the server; mode 0600; entry added.
 	testutil.AllowLogin(t, f.state, "lab")
+	testutil.SetState(t, f.state, "lab", "expired")
 	if err := mgr.Create(ctx, nc, nil, &out); err != nil {
 		t.Fatalf("create: %v\n%s", err, out.String())
 	}
@@ -81,7 +82,7 @@ func TestCreateCluster(t *testing.T) {
 	if !strings.Contains(configNames(t, f), "name: lab") || !strings.Contains(configNames(t, f), "color: cyan") {
 		t.Errorf("config:\n%s", configNames(t, f))
 	}
-	if !strings.Contains(f.h.Read(t, ".kube/config.lab"), "server: https://api.lab.example.com:6443") {
+	if !strings.Contains(f.h.Read(t, ".kube/config.lab"), `server: "https://api.lab.example.com:6443"`) {
 		t.Errorf("kubeconfig:\n%s", f.h.Read(t, ".kube/config.lab"))
 	}
 	if err := mgr.Create(ctx, nc, nil, &out); err == nil {
@@ -415,5 +416,122 @@ func TestCertOpsShownCertificateOnly(t *testing.T) {
 	}
 	if !strings.Contains(configNames(t, f), "trusted: [") {
 		t.Errorf("config:\n%s", configNames(t, f))
+	}
+}
+
+// A new cluster with an untrusted certificate gets kubewarp's dialog, with fingerprints,
+// and never oc's question. Without a yes nothing of it is left.
+func TestCreateUntrusted(t *testing.T) {
+	f, api, _ := untrustedServers(t)
+	p, err := paths.FromEnv(f.h.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, view := []string{"enter"}, ""
+	env := Env{
+		Environ: f.h.Environ(), Stdin: strings.NewReader(""), Stdout: &f.stdout, Stderr: &f.stderr, Interactive: true,
+		RunMenu: func(m menu.Model) (menu.Result, error) {
+			view = m.Render()
+			for _, k := range keys {
+				m = m.Handle(k)
+			}
+			return m.Result(), nil
+		},
+	}
+	mgr := newManager(env, p, newStore(p), newChecker(env, p, config.New()))
+	testutil.SetState(t, f.state, "lab", "untrusted")
+	testutil.UntrustedOAuth(t, f.state, "lab")
+	testutil.AllowLogin(t, f.state, "lab")
+	nc := menu.NewCluster{Name: "lab", Type: config.TypeOpenShift, Color: "cyan", URL: api.URL}
+	var out bytes.Buffer
+	if err := mgr.Create(context.Background(), nc, strings.NewReader(""), &out); err == nil || !strings.Contains(view, "sha256") {
+		t.Fatalf("declined: %v\n%s", err, view)
+	}
+	if _, err := os.Lstat(p.KubeConfig("lab")); err == nil || strings.Contains(configNames(t, f), "lab") {
+		t.Error("declined, but something is left")
+	}
+	if strings.Contains(readFile(t, filepath.Join(f.state, "calls")), "oc lab login") {
+		t.Error("login before the certificates were accepted")
+	}
+	keys = []string{"down", "enter"}
+	if err := mgr.Create(context.Background(), nc, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("accepted: %v\n%s", err, out.String())
+	}
+	if c := configNames(t, f); !strings.Contains(c, "name: lab") || !strings.Contains(c, "trusted: [") {
+		t.Errorf("config:\n%s", c)
+	}
+}
+
+// Exceptions made for one server do not follow the cluster to another host.
+func TestSetServerDropsExceptions(t *testing.T) {
+	f := untrustedFixture(t)
+	p, err := paths.FromEnv(f.h.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := Env{Environ: f.h.Environ()}
+	store := newStore(p)
+	chk := newChecker(env, p, config.New())
+	mgr := newManager(env, p, store, chk)
+	ctx := context.Background()
+	read, resolve := certOps(store, chk)
+	for _, action := range []string{check.ActionTrust, check.ActionInsecure} {
+		old := mgr.Server("prod")
+		if err := resolve(ctx, "prod", action, read(ctx, "prod").ID); err != nil {
+			t.Fatal(err)
+		}
+		has := func() bool {
+			kc, cfg := f.h.Read(t, ".kube/config.prod"), configNames(t, f)
+			return strings.Contains(kc, "certificate-authority-data") || strings.Contains(kc, "insecure-skip") ||
+				strings.Contains(cfg, "trusted:") || strings.Contains(cfg, "insecure:")
+		}
+		if err := mgr.SetServer("prod", old+"/"); err != nil || !has() {
+			t.Fatalf("%s: the same host lost it: %v", action, err)
+		}
+		if err := status.Write(p.StatusDir(), "prod", status.Entry{State: status.Trusted, Checked: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.SetServer("prod", "https://api.new.example.com:6443"); err != nil || has() {
+			t.Errorf("%s: kept for the new host: %v\n%s%s", action, err, f.h.Read(t, ".kube/config.prod"), configNames(t, f))
+		}
+		if _, ok := status.Read(p.StatusDir(), "prod"); ok {
+			t.Errorf("%s: status of the old server kept", action)
+		}
+		if err := mgr.SetServer("prod", old); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// While the editor is open, an import can find the new file and list it. If the editor
+// then fails, the file belongs to that entry and stays.
+func TestFailedCreateKeepsImported(t *testing.T) {
+	f := newFixture(t)
+	f.run("import")
+	p, err := paths.FromEnv(f.h.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newStore(p)
+	if err := store.CreateFile("lab", []byte(testutil.KubeConfig("https://127.0.0.1:1"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(config.Cluster{Name: "lab", Type: config.TypeKubernetes, Color: "blue"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DiscardFile("lab"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p.KubeConfig("lab")); err != nil {
+		t.Error("the file of a listed cluster was removed")
+	}
+	if err := store.CreateFile("tmp", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DiscardFile("tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p.KubeConfig("tmp")); err == nil {
+		t.Error("an unlisted file stayed")
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/keymap"
+	"github.com/nfp007/kubewarp/internal/palette"
 )
 
 // Layout of the menus (the same as the predecessor's fzf menus):
@@ -37,10 +37,6 @@ const stateWidth = len("unreachable")
 const paneMinWidth = 100
 
 var (
-	colorCodes = map[string]string{
-		"red": "196", "green": "46", "yellow": "226", "blue": "33", "magenta": "201",
-		"cyan": "51", "orange": "214", "white": "231", "black": "240",
-	}
 	stateColors = map[string]string{
 		"valid": "46", "reachable": "46", "trusted": "46", "expired": "214", "untrusted": "208", "insecure": "196", "unreachable": "196", "broken": "196",
 	}
@@ -59,11 +55,7 @@ var (
 
 // ColorStyle returns the text style for a cluster colour name.
 func ColorStyle(name string) lipgloss.Style {
-	code, ok := colorCodes[name]
-	if !ok {
-		code = colorCodes["blue"]
-	}
-	return lipgloss.NewStyle().Foreground(lipgloss.Color(code)).Bold(true)
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(palette.Code(name))).Bold(true)
 }
 
 // StateStyle returns the text style for a status state.
@@ -148,7 +140,10 @@ func (m Model) stateText(r Row) string {
 		}
 		return pad(st, stateWidth-2) + " ⟳"
 	}
-	if r.State == "" {
+	switch {
+	case r.State == "" && r.Detail != "":
+		return "not checked" // Detail says why
+	case r.State == "":
 		return "…"
 	}
 	return r.State
@@ -223,164 +218,6 @@ func (m Model) columnHeader() string {
 		indent += "    "
 	}
 	return indent + dim.Render(pad("CONFIG", wName)+"  "+pad("STATUS", stateWidth)+"  "+pad("TYPE", wType)+"  SERVER")
-}
-
-// legend cell: key and label.
-type cell struct{ key, label string }
-
-func keyLabel(k string) string {
-	switch k {
-	case "enter":
-		return "↵"
-	case "esc":
-		return "Esc"
-	case "space":
-		return "Space"
-	case "up":
-		return "↑"
-	case "down":
-		return "↓"
-	case "tab":
-		return "Tab"
-	}
-	if rest, ok := strings.CutPrefix(k, "ctrl+"); ok {
-		return "Ctrl-" + strings.ToUpper(rest)
-	}
-	return k
-}
-
-// leaveCell is the legend cell of a quit/back action: a plain key first, Esc in
-// brackets ([q] Quit (Esc)).
-func leaveCell(keys []string, label string) (cell, bool) {
-	if len(keys) == 0 {
-		return cell{}, false
-	}
-	main := keys[0]
-	for _, k := range keys {
-		if k != "esc" && !strings.HasPrefix(k, "ctrl+") {
-			main = k
-			break
-		}
-	}
-	if main != "esc" && slices.Contains(keys, "esc") {
-		label += " (Esc)"
-	}
-	return cell{keyLabel(main), label}, true
-}
-
-// newLabel is the legend label of the New key; it counts the kubeconfig files that are
-// not in the list yet.
-func (m Model) newLabel() string {
-	if m.unlisted > 0 {
-		return fmt.Sprintf("New (%d not added)", m.unlisted)
-	}
-	return "New"
-}
-
-// legend returns the key legend of the current screen, generated from the key map.
-func (m Model) legend() []cell {
-	var cells []cell
-	add := func(keys keymap.Map, action, label string) {
-		if k := keys.First(action); k != "" {
-			cells = append(cells, cell{keyLabel(k), label})
-		}
-	}
-	canLogin := m.ops != nil && m.ops.Login != nil
-	if m.screen == screenManage {
-		k := m.mkeys
-		add(k, keymap.Test, "Test / login")
-		add(k, keymap.Type, "Type")
-		add(k, keymap.Color, "Color")
-		add(k, keymap.Server, "Server URL")
-		add(k, keymap.Rename, "Rename")
-		add(k, keymap.Edit, "Edit raw")
-		add(k, keymap.Delete, "Delete")
-		add(k, keymap.New, m.newLabel())
-		add(k, keymap.MoveUp, "Move up")
-		add(k, keymap.MoveDown, "Move down")
-		if canLogin {
-			add(k, keymap.Relogin, "Re-login expired")
-		}
-		add(k, keymap.Search, "Search")
-		label := "Back"
-		if m.manageOnly {
-			label = "Quit"
-		}
-		if c, ok := leaveCell(k.Keys(keymap.Back), label); ok {
-			cells = append(cells, c)
-		}
-		return cells
-	}
-	k := m.keys
-	if k.First(keymap.Jump(1)) == "1" && k.First(keymap.Jump(9)) == "9" {
-		cells = append(cells, cell{"1-9", "Switch to number"})
-	}
-	add(k, keymap.Switch, "Switch")
-	add(k, keymap.None, "None (no cluster)")
-	if m.mgr != nil {
-		add(k, keymap.Manage, "Manage / create")
-	}
-	if canLogin {
-		add(k, keymap.Relogin, "Re-login expired")
-	}
-	add(k, keymap.Search, "Search")
-	if c, ok := leaveCell(k.Keys(keymap.Quit), "Quit"); ok {
-		cells = append(cells, c)
-	}
-	return cells
-}
-
-// legendLines lays the cells out in as few lines as fit width (0 = one line), spread
-// evenly over the lines, with aligned columns.
-func legendLines(cells []cell, width int) []string {
-	cellText := func(c cell) string { return "[" + c.key + "] " + c.label }
-	render := func(c cell, w int) string {
-		return dim.Render("[") + yellow.Render(c.key) + dim.Render("]") + " " + pad(c.label, w-ansi.StringWidth(c.key)-3)
-	}
-	if len(cells) == 0 {
-		return nil
-	}
-	widths := func(cols int) []int {
-		w := make([]int, cols)
-		for i, c := range cells {
-			w[i%cols] = max(w[i%cols], ansi.StringWidth(cellText(c)))
-		}
-		return w
-	}
-	cols := len(cells)
-	for lines := 1; lines <= len(cells); lines++ {
-		cols = (len(cells) + lines - 1) / lines
-		total := 2 - 3
-		for _, x := range widths(cols) {
-			total += x + 3
-		}
-		if width <= 0 || total <= width {
-			break
-		}
-	}
-	w := widths(cols)
-	var out []string
-	for start := 0; start < len(cells); start += cols {
-		var b strings.Builder
-		b.WriteString("  ")
-		for j, c := range cells[start:min(start+cols, len(cells))] {
-			if j > 0 {
-				b.WriteString("   ")
-			}
-			b.WriteString(render(c, w[j]))
-		}
-		out = append(out, strings.TrimRight(b.String(), " "))
-	}
-	return out
-}
-
-// legendWidth is the width the legend may use: the left column on the manage screen
-// with the detail box beside it, else the whole box.
-func (m Model) legendWidth() int {
-	if m.screen == screenManage && m.paneSide() && m.innerWidth() > 0 {
-		return m.leftWidth() - 1
-	}
-	return m.innerWidth()
 }
 
 // leftWidth is the width of the list column beside the detail box (45 %, as the
@@ -510,7 +347,7 @@ func (m Model) Render() string {
 		lines = append(lines, list...)
 		if e, ok := m.at(); ok && m.flash == "" {
 			r := m.rows[e.row]
-			if r.Detail != "" && m.busy[r.Name] == "" && r.State != "valid" && r.State != "reachable" && r.State != "trusted" && r.State != "insecure" {
+			if r.Detail != "" && m.busy[r.Name] == "" && r.State != "valid" && r.State != "trusted" && r.State != "insecure" {
 				lines = append(lines, "  "+dim.Render(r.Name+": "+r.Detail))
 			}
 		}
@@ -533,187 +370,6 @@ func (m Model) flashLine() string {
 		st = errS
 	}
 	return "  " + st.Render(m.flash)
-}
-
-// withPane puts the detail pane below the list (narrow terminals).
-func (m Model) withPane(list []string) []string {
-	if !m.paneBelow() {
-		return list
-	}
-	sep := "  " + border.Render(strings.Repeat("─", max(m.innerWidth()-4, 4)))
-	return append(append(list, sep), m.paneLines()...)
-}
-
-// besideBox puts the detail pane, in a box of its own, to the right of the left column
-// (legend, column header, list), as the predecessor's fzf preview window.
-func (m Model) besideBox(left []string) []string {
-	pane := m.paneLines()
-	lw, rw := 0, 0
-	if inner := m.innerWidth(); inner > 0 {
-		lw = m.leftWidth()
-		rw = inner - lw
-	} else {
-		for _, l := range left {
-			lw = max(lw, ansi.StringWidth(l)+1)
-		}
-		for _, l := range pane {
-			rw = max(rw, ansi.StringWidth(l)+4)
-		}
-	}
-	n := max(len(left), len(pane)+2)
-	if m.height > 0 {
-		n = min(n, max(m.height-3, len(left)))
-	}
-	bw := max(rw-1, 4) // detail box width; one column gap to the outer border
-	cw := bw - 4       // content width inside the detail box
-	right := make([]string, n)
-	right[0] = border.Render("╭"+strings.Repeat("─", bw-2)+"╮") + " "
-	right[n-1] = border.Render("╰"+strings.Repeat("─", bw-2)+"╯") + " "
-	for i := 1; i < n-1; i++ {
-		c := ""
-		if i-1 < len(pane) {
-			c = ansi.Truncate(pane[i-1], cw, "··")
-		}
-		right[i] = border.Render("│") + " " + pad(c, cw) + " " + border.Render("│") + " "
-	}
-	out := make([]string, n)
-	for i := range n {
-		l := ""
-		if i < len(left) {
-			l = ansi.Truncate(left[i], lw, "··")
-		}
-		out[i] = pad(l, lw) + right[i]
-	}
-	return out
-}
-
-// paneLines is the detail pane of the entry under the cursor. It reads files and the
-// status cache only, never the network.
-func (m Model) paneLines() []string {
-	e, ok := m.at()
-	if !ok || m.mgr == nil {
-		return nil
-	}
-	r := m.rows[e.row]
-	d, err := m.mgr.Details(r.Name)
-	if err != nil {
-		return []string{errS.Render(err.Error())}
-	}
-	field := func(k, v string) string { return pad(k+":", 9) + v }
-	out := []string{ColorStyle(d.Color).Render(r.Name)}
-	file := d.File
-	if d.LinkTarget != "" {
-		file += " -> " + d.LinkTarget
-	}
-	out = append(out, field("file", file))
-	if d.Dangling {
-		edit, del := keyLabel(m.mkeys.First(keymap.Edit)), keyLabel(m.mkeys.First(keymap.Delete))
-		return append(out, errS.Render("link target missing"), "", fmt.Sprintf("[%s] relink   [%s] delete", edit, del))
-	}
-	status := StateStyle(d.State).Render(stateOr(d.State))
-	if d.StateDetail != "" {
-		status += " (" + d.StateDetail + ")"
-	}
-	if !d.Checked.IsZero() {
-		status += "  " + dim.Render("checked "+ago(d.Checked)+" ago")
-	}
-	out = append(out,
-		field("status", status),
-		field("type", TypeText(typeLabel(d.Type), d.Login)),
-		field("server", orDash(d.Server)),
-		field("color", d.Color),
-		field("user", orDash(d.User)),
-		field("context", fmt.Sprintf("%s (%d total)", orDash(d.Context), d.Contexts)),
-	)
-	if d.MCP != nil {
-		mcp := strings.Join(d.MCP, " ")
-		if mcp == "" {
-			mcp = "none"
-		}
-		out = append(out, field("in MCP", mcp))
-	}
-	out = append(out, field("order", strconv.Itoa(d.Order)))
-	if d.Problem != "" {
-		out = append(out, "", errS.Render("kubeconfig: ")+d.Problem)
-	}
-	return out
-}
-
-func stateOr(s string) string {
-	if s == "" {
-		return "not checked"
-	}
-	return s
-}
-
-func orDash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
-}
-
-// ago formats the time since t: 42s, 5m, 3h, 2d.
-func ago(t time.Time) string {
-	d := timeSince(t)
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d.Minutes()))
-	case d < 48*time.Hour:
-		return fmt.Sprintf("%dh", int(d.Hours()))
-	}
-	return fmt.Sprintf("%dd", int(d.Hours()/24))
-}
-
-// timeSince is replaceable in tests.
-var timeSince = time.Since
-
-// renderDialog draws the open dialog in the menu box.
-func (m Model) renderDialog() string {
-	d := m.dialog
-	var lines []string
-	for _, l := range d.body {
-		lines = append(lines, "  "+l)
-	}
-	if len(d.body) > 0 {
-		lines = append(lines, "")
-	}
-	if d.input {
-		lines = append(lines, "  > "+d.value+"▏")
-	}
-	var foot []string
-	if d.hint != "" {
-		foot = append(foot, "  "+dim.Render(d.hint))
-	}
-	if d.err != "" {
-		foot = append(foot, "  "+errS.Render(d.err))
-	}
-	foot = append(foot, "  "+dim.Render("↵ confirm · Esc cancel"))
-	label := ""
-	if !d.input {
-		// Options scroll on low terminals: two border lines, the body, the footer, one
-		// line free.
-		n := len(d.options)
-		if m.height > 0 {
-			n = max(min(n, m.height-2-len(lines)-len(foot)-1), 1)
-		}
-		start := max(min(d.cursor-n/2, len(d.options)-n), 0)
-		for i := start; i < start+n; i++ {
-			o := d.options[i]
-			lines = append(lines, withGutter(i == d.cursor, []seg{{style: plain, text: " "}, {o.style, o.label, o.style.GetBold()}}))
-		}
-		if n < len(d.options) {
-			label = fmt.Sprintf("%d–%d of %d", start+1, start+n, len(d.options))
-		}
-	}
-	lines = append(lines, foot...)
-	title := d.title
-	if d.warn {
-		title = errS.Render(title)
-	}
-	return m.box(title, lines, label)
 }
 
 // box draws a rounded border around lines, with the title centred in the top line and

@@ -4,18 +4,52 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
-  release:
+  test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      # The shell integration tests skip a missing shell.
+      - name: Install fish and zsh
+        run: sudo apt-get update && sudo apt-get install -y fish zsh
+      - run: mise run test-race
+
+  # The only job that can write to the repository: it builds and uploads, nothing else.
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: release # holds the signing key; only v* tags may use it
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: jdx/mise-action@v5.3.0
-      - run: mise run test
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          cache: false # a cache could have been filled by another workflow
+          install_args: go goreleaser syft
+      # Fails before anything is published if the key is missing or not the one that
+      # install.sh and kubewarp update expect.
+      - name: Prepare the signing key
+        run: |
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/release.key"
+          openssl pkey -in "$RUNNER_TEMP/release.key" -pubout | diff - internal/selfupdate/release.pub
+        env:
+          KEY: ${{ secrets.KUBEWARP_SIGNING_KEY }}
       - run: goreleaser release --clean
         env:
+          KUBEWARP_SIGNING_KEY_FILE: ${{ runner.temp }}/release.key
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.key"

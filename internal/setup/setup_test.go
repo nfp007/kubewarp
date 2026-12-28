@@ -219,3 +219,46 @@ func TestPathText(t *testing.T) {
 		}
 	}
 }
+
+// A macOS login shell reads only the first of its files that exists: setup uses that one
+// and never hides the user's.
+func TestBashLoginFile(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Getenv: func(k string) string { return map[string]string{"HOME": home}[k] }, LookPath: func(sh string) bool { return sh == "bash" }, GOOS: "darwin"}
+	name := func() string { return filepath.Base(File(env, "bash")) }
+	if name() != ".bash_profile" {
+		t.Errorf("no file: %s", name())
+	}
+	profile := filepath.Join(home, ".profile")
+	if err := os.WriteFile(profile, []byte("export A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if name() != ".profile" {
+		t.Errorf(".profile only: %s", name())
+	}
+	target, o := Target{Shell: "bash", File: profile}, Options{Name: "kw"}
+	if err := Apply(target, o, false); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(profile)
+	if !strings.Contains(string(data), `[ -n "${BASH_VERSION:-}" ] && command -v kubewarp`) {
+		t.Errorf("other shells read .profile too:\n%s", data)
+	}
+	if st, err := Status(target, o); err != nil || st != Current {
+		t.Errorf("status: %s %v", st, err)
+	}
+	if got, ok := Installed(target); !ok || got.Name != "kw" {
+		t.Errorf("installed: %+v %v", got, ok)
+	}
+	// A .bash_profile made later hides it; both are found to be removed.
+	if err := os.WriteFile(filepath.Join(home, ".bash_profile"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for _, d := range Detect(env) {
+		files = append(files, filepath.Base(d.File))
+	}
+	if got := strings.Join(files, " "); got != ".bash_profile .profile" {
+		t.Errorf("detected: %s", got)
+	}
+}

@@ -193,13 +193,13 @@ func TestLoginNeedsTerminal(t *testing.T) {
 
 	// What tea.Exec runs once the terminal is released.
 	var out strings.Builder
-	tl := &terminalLogin{ctx: ops.Ctx, name: "prod", f: ops.LoginTerminal}
+	tl := &terminalLogin{ctx: ops.Ctx, name: "prod", reason: "AKS login needs a terminal", f: ops.LoginTerminal}
 	tl.SetStdin(strings.NewReader("y\n"))
 	tl.SetStdout(&out)
 	if err := tl.Run(); err != nil || gotIn == nil || tl.state != "valid" {
 		t.Fatalf("run: %v state %q", err, tl.state)
 	}
-	if !strings.Contains(out.String(), "prod: oc needs an answer") || !strings.Contains(out.String(), "(y/n)") {
+	if !strings.Contains(out.String(), "prod: AKS login needs a terminal; the terminal is yours") || !strings.Contains(out.String(), "(y/n)") {
 		t.Errorf("terminal output:\n%s", out.String())
 	}
 
@@ -439,5 +439,43 @@ func TestCertOnly(t *testing.T) {
 	fail = errors.New("kubeconfig is locked")
 	if m := press(CertOnly("prod", again, resolve), "enter"); m.done || !strings.Contains(strip(m), "kubeconfig is locked") {
 		t.Errorf("failure: done %v\n%s", m.done, strip(m))
+	}
+}
+
+func TestPaste(t *testing.T) {
+	var got string
+	m := Model{}.open(dialog{title: "URL", input: true, value: "https://", apply: func(m Model, v string) (Model, error) {
+		got = v
+		return m, nil
+	}})
+	next, _ := m.Update(tea.PasteMsg{Content: " api.example.com:6443\x1b[2J\r\n"})
+	m = next.(Model)
+	if m.Handle("enter"); got != "https://api.example.com:6443[2J" {
+		t.Errorf("dialog: %q", got)
+	}
+	s := newModel(t, "", nil)
+	if s = s.Paste("pr"); s.filter != "" {
+		t.Error("pasted into the menu itself")
+	}
+	s.searching = true
+	if s = s.Paste("pr\n"); s.filter != "pr" {
+		t.Errorf("search: %q", s.filter)
+	}
+	c := Model{}.askCert("prod", CertPrompt{Lines: []string{"x"}, Actions: []string{CertTrust}, Changed: true}, "", nil, Result{})
+	if v := c.Render(); !strings.Contains(v, "server certificate CHANGED") || c.dialog.cursor != 1 {
+		t.Errorf("changed certificate:\n%s", v)
+	}
+}
+
+// A check or login that cannot run says why in the row's line.
+func TestReasonShown(t *testing.T) {
+	m := New([]Row{{Name: "dev", State: "valid", Stale: true}}, "dev", keymap.Map{}, &Ops{Check: func(context.Context, string) (string, string) { return "", "" }})
+	m = m.Apply("dev", "", "aws not found in PATH")
+	if v := m.Render(); !strings.Contains(v, "not checked") || !strings.Contains(v, "dev: aws not found in PATH") {
+		t.Errorf("check:\n%s", v)
+	}
+	m = m.Apply("dev", "expired", "x")
+	if v := m.Apply("dev", "", "aws not found in PATH").Render(); !strings.Contains(v, "expired") || !strings.Contains(v, "aws not found") {
+		t.Errorf("login:\n%s", v)
 	}
 }

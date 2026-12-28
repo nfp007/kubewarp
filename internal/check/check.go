@@ -8,6 +8,7 @@
 package check
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -18,8 +19,10 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/diagnose"
 	"github.com/nfp007/kubewarp/internal/flock"
@@ -60,7 +63,7 @@ func Stale(e status.Entry, ok bool, now time.Time) bool {
 // MissingToolError means oc or kubectl is not installed.
 type MissingToolError struct{ Tool string }
 
-func (e *MissingToolError) Error() string { return e.Tool + " not found in PATH" }
+func (e *MissingToolError) Error() string { return clean.Line(e.Tool) + " not found in PATH" }
 
 // Exit codes of Login (ADR 0001).
 const (
@@ -126,14 +129,11 @@ func (c *Checker) lockFile(kind, name string) string {
 
 func firstLine(s string) string {
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
-	if len(s) > 200 {
-		s = s[:200]
-	}
-	return s
+	return clean.Short(strings.TrimSpace(s), 200)
 }
 
 func (c *Checker) save(name string, e status.Entry) status.Entry {
-	e.Checked = c.Now()
+	e.Checked, e.Detail = c.Now(), clean.Line(e.Detail)
 	_ = status.Write(c.Paths.StatusDir(), name, e) // the cache is best effort
 	return e
 }
@@ -141,19 +141,25 @@ func (c *Checker) save(name string, e status.Entry) status.Entry {
 // Check runs the status check of cl and stores the result. When another process finishes
 // a check of the same cluster while this one waits for the lock, its result is used.
 func (c *Checker) Check(ctx context.Context, cl config.Cluster) (status.Entry, error) {
-	e, _, err := c.check(ctx, cl)
+	e, _, err := c.check(ctx, cl, false)
 	return e, err
 }
 
-// check is Check; output is all that the client printed.
-func (c *Checker) check(ctx context.Context, cl config.Cluster) (e status.Entry, output string, err error) {
+// check is Check; output is all that the client printed. afterLogin: a check of another
+// process counts only if it also started after this call. One that started before may have
+// seen the time before the login.
+func (c *Checker) check(ctx context.Context, cl config.Cluster, afterLogin bool) (e status.Entry, output string, err error) {
 	info, err := kubeconfig.Read(c.Paths.KubeConfig(cl.Name))
 	if err != nil {
 		return c.save(cl.Name, status.Entry{State: status.Broken, Detail: firstLine(err.Error())}), "", nil
 	}
+	if c.NeedsConsent(cl, info) {
+		e, err = c.checkProbe(ctx, cl, info, ProgramNotAllowed)
+		return e, "", err
+	}
 	m, known := method(cl, info)
 	if m.Self {
-		e, err = c.checkSelf(ctx, cl, info)
+		e, err = c.checkProbe(ctx, cl, info, LoginNotChecked)
 		return e, "", err
 	}
 	timeout, request := c.Timeout, "5s"
@@ -165,7 +171,7 @@ func (c *Checker) check(ctx context.Context, cl config.Cluster) (e status.Entry,
 		return status.Entry{}, "", err
 	}
 	if known {
-		if err := c.findPrograms(m); err != nil {
+		if err := c.findPrograms(m.Programs[:1]); err != nil { // the others are for the login
 			return status.Entry{}, "", err
 		}
 	}
@@ -177,8 +183,13 @@ func (c *Checker) check(ctx context.Context, cl config.Cluster) (e status.Entry,
 		return status.Entry{}, "", fmt.Errorf("%s: %w", cl.Name, err)
 	}
 	defer unlock()
-	if e, ok := status.Read(c.Paths.StatusDir(), cl.Name); ok && e.Checked.After(start) {
+	if e, ok := status.Read(c.Paths.StatusDir(), cl.Name); ok && e.Checked.After(start) && (!afterLogin || !e.Started.Before(start)) {
 		return e, e.Detail, nil
+	}
+	began := c.Now()
+	save := func(e status.Entry) status.Entry {
+		e.Started = began
+		return c.save(cl.Name, e)
 	}
 
 	args := []string{"get", "--raw", "/version", "--request-timeout=" + request}
@@ -189,35 +200,38 @@ func (c *Checker) check(ctx context.Context, cl config.Cluster) (e status.Entry,
 	defer ccancel()
 	cmd := exec.CommandContext(cctx, bin, args...) //nolint:gosec // oc/kubectl found in PATH, fixed arguments
 	cmd.Env = c.env(cl.Name)
-	cmd.WaitDelay = time.Second // a login program may outlive a killed client
-	out, runErr := cmd.CombinedOutput()
+	var buf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	stopChildren(cmd, "")
+	runErr := run(cmd)
+	out := buf.Bytes()
 	line := firstLine(string(out))
 	switch {
 	case runErr == nil && cl.Type == config.TypeOpenShift && line == "system:anonymous":
 		// A server that lets anonymous users ask who they are: nobody is logged in.
-		return c.save(cl.Name, status.Entry{State: status.Expired, Detail: "not logged in"}), string(out), nil
+		return save(status.Entry{State: status.Expired, Detail: "not logged in"}), string(out), nil
 	case runErr == nil && (info.Insecure || len(cl.Trusted) > 0):
 		if cl.Type != config.TypeOpenShift {
 			line = ""
 		}
-		return c.save(cl.Name, status.Entry{State: okState(cl, info, ""), Detail: line}), string(out), nil
+		return save(status.Entry{State: okState(cl, info, ""), Detail: line}), string(out), nil
 	case runErr == nil && known:
 		// The server took the program's token; one it does not accept gets a 401.
-		return c.save(cl.Name, status.Entry{State: status.Valid, Detail: "logged in with " + m.Provider}), string(out), nil
+		return save(status.Entry{State: status.Valid, Detail: "logged in with " + m.Provider}), string(out), nil
 	case runErr == nil && cl.Type == config.TypeOpenShift:
-		return c.save(cl.Name, status.Entry{State: status.Valid, Detail: line}), string(out), nil
+		return save(status.Entry{State: status.Valid, Detail: line}), string(out), nil
 	case runErr == nil:
-		return c.save(cl.Name, status.Entry{State: status.Reachable}), string(out), nil
+		return save(status.Entry{State: status.Reachable}), string(out), nil
 	case AuthRE.MatchString(string(out)):
-		return c.save(cl.Name, status.Entry{State: status.Expired, Detail: line}), string(out), nil
+		return save(status.Entry{State: status.Expired, Detail: line}), string(out), nil
 	case TLSRE.MatchString(string(out)):
 		// The server answered; the client rejected its certificate. No network diagnosis.
-		return c.save(cl.Name, status.Entry{State: status.Untrusted, Detail: line}), string(out), nil
+		return save(status.Entry{State: status.Untrusted, Detail: line}), string(out), nil
 	}
-	if known && strings.Contains(string(out), "getting credentials: ") && (c.Diag == nil || c.Diag.Online(ctx)) {
+	if known && strings.Contains(string(out), "getting credentials: ") && c.networkUp(ctx, info) {
 		// The login program failed, and not for lack of a network. Programs kubewarp does not
 		// know (such as tsh) keep the diagnosis below.
-		return c.save(cl.Name, status.Entry{State: status.Expired, Detail: line}), string(out), nil
+		return save(status.Entry{State: status.Expired, Detail: line}), string(out), nil
 	}
 	if ctx.Err() != nil {
 		return status.Entry{}, "", ctx.Err()
@@ -228,11 +242,93 @@ func (c *Checker) check(ctx context.Context, cl config.Cluster) (e status.Entry,
 	if c.Diag != nil {
 		line = c.Diag.Diagnose(ctx, info.Server, line)
 	}
-	return c.save(cl.Name, status.Entry{State: status.Unreachable, Detail: line}), string(out), nil
+	return save(status.Entry{State: status.Unreachable, Detail: line}), string(out), nil
 }
 
+// networkUp reports whether the network works: the probe address answers or, where that
+// is blocked, the cluster itself does.
+func (c *Checker) networkUp(ctx context.Context, info kubeconfig.Info) bool {
+	if c.Diag == nil || c.Diag.Online(ctx) {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
+	defer cancel()
+	return c.probe(ctx, info) == nil
+}
+
+// run is cmd.Run for programs that may leave a process of theirs, such as a browser they
+// opened, holding their output: it is not waited for, and does not make them fail.
+func run(cmd *exec.Cmd) error {
+	cmd.WaitDelay = time.Second
+	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) { // only returned if the program itself succeeded
+		return nil
+	}
+	return err
+}
+
+// stopChildren makes a timeout or cancel of cmd also stop the programs it started itself
+// whose name begins with prefix. For oc and kubectl that is the login program, which would
+// otherwise go on and keep, say, the port of its browser login. What the login program
+// started, such as a browser, is left alone.
+func stopChildren(cmd *exec.Cmd, prefix string) {
+	cmd.Cancel = func() error {
+		kids := children(cmd.Process.Pid, prefix)
+		err := cmd.Process.Kill()
+		for _, pid := range kids {
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
+		return err
+	}
+}
+
+// children returns the running processes that pid started and whose name has prefix.
+func children(pid int, prefix string) []int {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ps", "-A", "-o", "pid=,ppid=,comm=").Output()
+	if err != nil {
+		return nil
+	}
+	var kids []int
+	for line := range strings.Lines(string(out)) {
+		var p, parent int
+		var name string // macOS: with its path
+		if n, _ := fmt.Sscan(line, &p, &parent, &name); n == 3 && parent == pid && p > 1 && strings.HasPrefix(filepath.Base(name), prefix) {
+			kids = append(kids, p)
+		}
+	}
+	return kids
+}
+
+// stopped says why a login that began at start was ended: the time limit or the user.
+func stopped(ctx context.Context, start time.Time) string {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Sprintf("login timed out after %s", max(time.Since(start).Round(time.Second), time.Second))
+	}
+	return "login cancelled"
+}
+
+// waitLock is flock.Lock for a login that another process may be running for a long time:
+// it says so if it has to wait.
+func waitLock(ctx context.Context, path, name string, w io.Writer) (unlock func(), waited bool, err error) {
+	said := make(chan struct{})
+	timer := time.AfterFunc(waitNote, func() {
+		defer close(said)
+		fmt.Fprintf(orDiscard(w), "%s: another login is running; waiting for it (Ctrl-C to stop)\n", name)
+	})
+	unlock, waited, err = flock.LockWaited(ctx, path)
+	if !timer.Stop() {
+		<-said // w is free again
+	}
+	return unlock, waited, err
+}
+
+// waitNote is how long a login waits for another one before it says so.
+const waitNote = time.Second
+
 // IO connects the browser login to the user's terminal. A nil Stdin means there is no
-// terminal: oc cannot ask questions, and Outcome.NeedsTerminal reports when it wanted to.
+// terminal: a login that needs input is not started, see Outcome.NeedsTerminal.
 type IO struct {
 	Stdin  io.Reader
 	Stdout io.Writer // oc's output; the kw wrapper passes stderr here
@@ -244,25 +340,32 @@ type Outcome struct {
 	Code    int
 	Entry   status.Entry
 	Message string
-	// NeedsTerminal is set when oc login failed because it had to ask about the server
-	// certificate and Stdin was nil. Retry with a terminal to let the user answer.
+	// NeedsTerminal is set when the login needs the user's input (such as a device code)
+	// and Stdin was nil; Message says so. Retry with a terminal.
 	NeedsTerminal bool
 }
 
 // Login checks cl and, if it is not logged in, runs the login and checks again: oc login -w
 // for OpenShift, for Kubernetes the one of the login program it knows (see MethodOf).
 func (c *Checker) Login(ctx context.Context, cl config.Cluster, stdio IO) (Outcome, error) {
-	unlock, err := flock.Lock(ctx, c.lockFile("login", cl.Name))
+	start := time.Now()
+	unlock, waited, err := waitLock(ctx, c.lockFile("login", cl.Name), cl.Name, stdio.Stderr)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("%s: another login is running: %w", cl.Name, err)
 	}
 	defer unlock()
 
-	e, output, err := c.check(ctx, cl)
+	e, output, err := c.check(ctx, cl, waited) // waited: another login has just ended
 	if err != nil {
 		return Outcome{}, err
 	}
 	info, _ := kubeconfig.Read(c.Paths.KubeConfig(cl.Name)) // unreadable: state broken
+	if c.NeedsConsent(cl, info) {
+		switch e.State {
+		case status.Reachable, status.Trusted, status.Insecure:
+			return Outcome{Code: CodeAuth, Entry: e, Message: ProgramNotAllowed}, nil
+		}
+	}
 	m, _ := method(cl, info)
 	switch e.State {
 	case status.Reachable, status.Trusted, status.Insecure:
@@ -291,11 +394,6 @@ func (c *Checker) Login(ctx context.Context, cl config.Cluster, stdio IO) (Outco
 	if cl.Type != config.TypeOpenShift {
 		return Outcome{Code: CodeAuth, Entry: e, Message: "no valid login in its kubeconfig; add or renew it there (kubewarp cannot log in to this kind of cluster)"}, nil
 	}
-	if c.Diag != nil && !c.Diag.Online(ctx) {
-		e = c.save(cl.Name, status.Entry{State: status.Expired, Detail: "network down; login postponed"})
-		return Outcome{Code: CodeUnreachable, Entry: e, Message: fmt.Sprintf("network down (%s unreachable)", c.Diag.ProbeURL)}, nil
-	}
-
 	bin, err := c.find(tools.OC)
 	if err != nil {
 		return Outcome{}, err
@@ -315,11 +413,11 @@ func (c *Checker) Login(ctx context.Context, cl config.Cluster, stdio IO) (Outco
 	// often the same terminal writer): one lock for both.
 	var mu sync.Mutex
 	cmd.Stdin = stdio.Stdin
-	cmd.Stdout = lockedWriter{&mu, io.MultiWriter(orDiscard(stdio.Stdout), &tail)}
-	cmd.Stderr = lockedWriter{&mu, io.MultiWriter(orDiscard(stdio.Stderr), &tail)}
-	if err := cmd.Run(); err != nil {
+	cmd.Stdout = lockedWriter{&mu, io.MultiWriter(shown(stdio.Stdout), &tail)}
+	cmd.Stderr = lockedWriter{&mu, io.MultiWriter(shown(stdio.Stderr), &tail)}
+	if err := run(cmd); err != nil {
 		if ctx.Err() != nil {
-			return Outcome{Code: CodeAuth, Entry: e, Message: "login cancelled"}, nil
+			return Outcome{Code: CodeAuth, Entry: e, Message: stopped(ctx, start)}, nil
 		}
 		out := tail.String()
 		if TLSRE.MatchString(out) {
@@ -336,7 +434,7 @@ func (c *Checker) Login(ctx context.Context, cl config.Cluster, stdio IO) (Outco
 		return Outcome{Code: CodeAuth, Entry: e, Message: msg}, nil
 	}
 
-	e, err = c.Check(ctx, cl)
+	e, _, err = c.check(ctx, cl, true)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -379,23 +477,6 @@ func untrustedMessage(e status.Entry) string {
 	return "server certificate not trusted: " + e.Detail
 }
 
-// LoginNew runs the browser login (oc login -w <url>) for a new OpenShift cluster; oc
-// writes its kubeconfig (config.<name>). stdio should be the terminal, so oc can ask
-// about an untrusted certificate. kubewarp never skips TLS verification itself.
-func (c *Checker) LoginNew(ctx context.Context, name, url string, stdio IO) error {
-	bin, err := c.find(tools.OC)
-	if err != nil {
-		return err
-	}
-	cmd := exec.CommandContext(ctx, bin, "login", "-w", url) //nolint:gosec // oc found in PATH, URL typed by the user
-	cmd.Env = c.env(name)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdio.Stdin, orDiscard(stdio.Stdout), orDiscard(stdio.Stderr)
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("oc login -w failed: %w", err)
-	}
-	return nil
-}
-
 // lockedWriter serialises writes that share mu.
 type lockedWriter struct {
 	mu *sync.Mutex
@@ -407,6 +488,10 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 	defer l.mu.Unlock()
 	return l.w.Write(p)
 }
+
+// shown is w for the output of another program: escape sequences other than colours are
+// dropped, since part of it can come from a server.
+func shown(w io.Writer) io.Writer { return &clean.Writer{W: orDiscard(w)} }
 
 func orDiscard(w io.Writer) io.Writer {
 	if w == nil {
@@ -433,10 +518,7 @@ func lastLine(s string) string {
 	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
 		s = s[i+1:]
 	}
-	if len(s) > 200 {
-		s = s[:200]
-	}
-	return s
+	return clean.Short(s, 200)
 }
 
 // IsMissingTool reports whether err is a MissingToolError and returns the tool.

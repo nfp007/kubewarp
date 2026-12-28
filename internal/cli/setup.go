@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/importer"
 	"github.com/nfp007/kubewarp/internal/menu"
@@ -88,7 +89,8 @@ func importCmd(env Env) *cobra.Command {
 		Use:   "import [file or https address]",
 		Short: "Add kubeconfigs from ~/.kube, or the clusters of a shared list",
 		Long: `Without an argument: add the ~/.kube/config.<name> files that are not in the cluster
-list yet.
+list yet. Files that cannot be a cluster, such as lock files and backup copies, are skipped
+and named.
 
 With a file or an https address: add the clusters of a shared list, for example one your
 team keeps. It shows the clusters and asks first. Clusters you have and existing
@@ -116,16 +118,28 @@ It must not contain credentials, and it cannot switch certificate checks off.`,
 				a := &asker{env: env, yes: yes, in: bufio.NewReader(env.Stdin)}
 				return applyProfile(env, a, p, prof, dryRun)
 			}
-			res, err := importer.Import(cfg, p.KubeDir)
+			var res importer.Result
+			if dryRun {
+				res, err = importer.Import(cfg, p.KubeDir, reservedNames()) // changes only the copy in memory
+			} else {
+				res, err = newStore(p).Import(nil)
+			}
 			if err != nil {
 				return err
 			}
 			tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
 			for _, cl := range res.Added {
-				fmt.Fprintf(tw, "+\t%s\t%s\t%s\n", cl.Name, cl.Type, cl.Color)
+				runs := ""
+				if prog := res.Program[cl.Name]; prog != "" {
+					runs = "runs: " + clean.Short(prog, 120)
+				}
+				fmt.Fprintf(tw, "+\t%s\t%s\t%s\t%s\n", cl.Name, cl.Type, cl.Color, runs)
 			}
 			for _, n := range res.Missing {
 				fmt.Fprintf(tw, "!\t%s\tkubeconfig %s missing\t\n", n, p.KubeConfig(n))
+			}
+			for _, f := range res.Skipped {
+				fmt.Fprintf(tw, "-\t%s\tskipped: %s\t\n", f.Name, f.Reason())
 			}
 			if err := tw.Flush(); err != nil {
 				return err
@@ -137,9 +151,6 @@ It must not contain credentials, and it cannot switch certificate checks off.`,
 			case dryRun:
 				fmt.Fprintf(env.Stdout, "dry run: %d cluster(s) not written\n", len(res.Added))
 				return nil
-			}
-			if err := cfg.Save(p.ConfigFile()); err != nil {
-				return err
 			}
 			fmt.Fprintf(env.Stdout, "%d cluster(s) added to %s\n", len(res.Added), p.ConfigFile())
 			return nil

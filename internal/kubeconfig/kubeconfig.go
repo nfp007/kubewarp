@@ -9,11 +9,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v4"
 
@@ -71,6 +73,13 @@ type file struct {
 					Value string `yaml:"value"`
 				} `yaml:"env"`
 			} `yaml:"exec"`
+			// The older form, which kubectl up to 1.25 still runs.
+			AuthProvider struct {
+				Config struct {
+					Path string `yaml:"cmd-path"`
+					Args string `yaml:"cmd-args"`
+				} `yaml:"config"`
+			} `yaml:"auth-provider"`
 		} `yaml:"user"`
 	} `yaml:"users"`
 }
@@ -85,6 +94,9 @@ func Read(path string) (Info, error) {
 	info, err := parse(data)
 	if err != nil {
 		return info, fmt.Errorf("%s: %w", path, err)
+	}
+	if info.CAFile != "" && !filepath.IsAbs(info.CAFile) { // like the clients: next to the kubeconfig
+		info.CAFile = filepath.Join(filepath.Dir(path), info.CAFile)
 	}
 	return info, nil
 }
@@ -110,6 +122,9 @@ func parse(data []byte) (Info, error) {
 			for _, e := range u.User.Exec.Env {
 				info.ExecEnv = append(info.ExecEnv, e.Name+"="+e.Value)
 			}
+			if old := u.User.AuthProvider.Config; info.Exec == "" && old.Path != "" {
+				info.Exec, info.ExecArgs = old.Path, strings.Fields(old.Args)
+			}
 		}
 	}
 	for _, c := range f.Clusters {
@@ -131,6 +146,13 @@ func parse(data []byte) (Info, error) {
 		return info, fmt.Errorf("no server for context %q", ctx)
 	}
 	return info, nil
+}
+
+// SameHost reports whether the addresses a and b have the same host and port.
+func SameHost(a, b string) bool {
+	ua, err1 := url.Parse(a)
+	ub, err2 := url.Parse(b)
+	return err1 == nil && err2 == nil && strings.EqualFold(ua.Host, ub.Host)
 }
 
 // SetServer changes the server URL of the current context's cluster in path and leaves
@@ -253,6 +275,29 @@ func setCAData(cl *yaml.Node, data []byte) {
 	}
 }
 
+// lockWait is how long an edit waits for another program that is writing the file.
+var lockWait = 3 * time.Second
+
+// lock takes the lock of oc and kubectl for the kubeconfig path, <path>.lock, so that an
+// edit does not undo a token they write at the same moment. They fail at once if it is
+// taken, so it is held only for reading and writing the file.
+func lock(path string) (unlock func(), err error) {
+	name := path + ".lock"
+	for end := time.Now().Add(lockWait); ; time.Sleep(20 * time.Millisecond) {
+		f, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // next to the kubeconfig
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(name) }, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+		if time.Now().After(end) {
+			return nil, fmt.Errorf("another program is changing %s; if none is running, delete %s", path, name)
+		}
+	}
+}
+
 // editCluster applies fn to the cluster mapping of the current context in path and
 // writes the file back atomically (through a symlink, keeping the mode). An error from
 // fn leaves the file unchanged.
@@ -261,6 +306,11 @@ func editCluster(path string, fn func(cluster *yaml.Node, info Info) error) erro
 	if err != nil {
 		return err
 	}
+	unlock, err := lock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st, err := os.Stat(real)
 	if err != nil {
 		return err
@@ -333,7 +383,7 @@ func mapValue(m *yaml.Node, key string) *yaml.Node {
 
 // Discover lists the names of all config.<name> files (or symlinks to files) in dir,
 // sorted. Names that valid reports as invalid are skipped.
-func Discover(dir string, valid func(string) bool) ([]string, error) {
+func Discover(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -341,7 +391,7 @@ func Discover(dir string, valid func(string) bool) ([]string, error) {
 	var names []string
 	for _, e := range entries {
 		name, ok := strings.CutPrefix(e.Name(), "config.")
-		if !ok || !valid(name) {
+		if !ok {
 			continue
 		}
 		st, err := os.Stat(filepath.Join(dir, e.Name())) // follows symlinks

@@ -86,8 +86,7 @@ func (h *Home) Read(t *testing.T, rel string) string {
 // a login, anonymous and forbidden (oc) or nologin (kubectl). untrusted fails with
 // x509 like oc against an unknown CA, unless the kubeconfig has
 // certificate-authority-data: then it is expired (the token of before). `oc login` succeeds when
-// $FAKE_DIR/<name>.loginok exists; `oc login -w <url>` then also writes a missing
-// kubeconfig with that server. With $FAKE_DIR/<name>.cert it first asks about the
+// $FAKE_DIR/<name>.loginok exists. With $FAKE_DIR/<name>.cert it first asks about the
 // certificate like oc (y to go on) when stdin is a terminal, and fails with x509 otherwise. Every call is appended to $FAKE_DIR/calls.
 const fakeTool = `#!/bin/sh
 name=${KUBECONFIG##*/config.}
@@ -143,10 +142,6 @@ login)
   fi
   echo "Opening login URL in the default browser"
   [ -f "$FAKE_DIR/$name.loginok" ] || exit 1
-  # oc login -w <url> for a new cluster writes its kubeconfig.
-  if [ -n "$3" ] && [ ! -e "$KUBECONFIG" ]; then
-    printf 'apiVersion: v1\nkind: Config\nclusters:\n- cluster:\n    server: %s\n  name: c\ncontexts:\n- context:\n    cluster: c\n    user: u\n  name: x\ncurrent-context: x\nusers:\n- name: u\n  user:\n    token: t\n' "$3" >"$KUBECONFIG"
-  fi
   echo valid >"$FAKE_DIR/$name" ;;
 esac
 `

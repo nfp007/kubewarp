@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/nfp007/kubewarp/internal/check"
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/diagnose"
 	"github.com/nfp007/kubewarp/internal/fsutil"
@@ -115,10 +116,9 @@ func Run(args []string, env Env) int {
 	if errors.As(err, &ee) {
 		return ee.code
 	}
-	fmt.Fprintln(env.Stderr, "kubewarp:", err)
+	fmt.Fprintln(env.Stderr, "kubewarp:", clean.Text(err.Error()))
 	var ue usageError
-	if errors.As(err, &ue) || strings.HasPrefix(err.Error(), "unknown command") ||
-		strings.HasPrefix(err.Error(), "unknown flag") || strings.Contains(err.Error(), "arg(s)") {
+	if errors.As(err, &ue) || strings.HasPrefix(err.Error(), "unknown command") { // cobra's, not typed
 		return ExitUsage
 	}
 	return ExitError
@@ -158,7 +158,24 @@ func newRoot(env Env) *cobra.Command {
 		promptCmd(env),
 		configCmd(env),
 	)
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
+	typeArgErrors(root)
 	return root
+}
+
+// typeArgErrors makes the wrong number of arguments a usage error for c and below.
+func typeArgErrors(c *cobra.Command) {
+	if check := c.Args; check != nil {
+		c.Args = func(c *cobra.Command, args []string) error {
+			if err := check(c, args); err != nil {
+				return usageError{err}
+			}
+			return nil
+		}
+	}
+	for _, sub := range c.Commands() {
+		typeArgErrors(sub)
+	}
 }
 
 func versionCmd(env Env) *cobra.Command {
@@ -217,7 +234,7 @@ func buildRows(p paths.Paths, cfg *config.Config) []menu.Row {
 		r := menu.Row{Name: cl.Name, Color: cl.ColorOf(), Type: cl.Type, Stale: true}
 		info, err := kubeconfig.Read(p.KubeConfig(cl.Name))
 		if err == nil {
-			r.Server = info.Server
+			r.Server = clean.Line(info.Server)
 			if m, ok := check.MethodOf(info); ok && cl.Type != config.TypeOpenShift {
 				r.CanLogin, r.Login = m.CanLogin(), m.Label
 			}
@@ -227,7 +244,7 @@ func buildRows(p paths.Paths, cfg *config.Config) []menu.Row {
 			r.Stale = check.Stale(e, ok, timeNow())
 		}
 		if err != nil {
-			r.State, r.Detail, r.Stale = status.Broken, err.Error(), false
+			r.State, r.Detail, r.Stale = status.Broken, clean.Line(err.Error()), false
 		}
 		out = append(out, r)
 	}

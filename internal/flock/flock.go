@@ -20,12 +20,18 @@ var ErrTimeout = errors.New("timed out waiting for lock")
 // Lock takes an exclusive lock on path (created if missing), waiting until ctx is done.
 // The returned function releases it.
 func Lock(ctx context.Context, path string) (func(), error) {
+	unlock, _, err := LockWaited(ctx, path)
+	return unlock, err
+}
+
+// LockWaited is Lock that also reports whether another process held the lock at first.
+func LockWaited(ctx context.Context, path string) (unlock func(), waited bool, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // lock file path built by kubewarp
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for {
 		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
@@ -33,16 +39,17 @@ func Lock(ctx context.Context, path string) (func(), error) {
 			return func() {
 				_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
 				_ = f.Close()
-			}, nil
+			}, waited, nil
 		}
 		if !errors.Is(err, unix.EWOULDBLOCK) {
 			_ = f.Close()
-			return nil, err
+			return nil, waited, err
 		}
+		waited = true
 		select {
 		case <-ctx.Done():
 			_ = f.Close()
-			return nil, ErrTimeout
+			return nil, waited, ErrTimeout
 		case <-time.After(100 * time.Millisecond):
 		}
 	}

@@ -189,7 +189,17 @@ func TestManageDialogs(t *testing.T) {
 	if !strings.Contains(strip(m), "enter a URL like") {
 		t.Errorf("bad port accepted:\n%s", strip(m))
 	}
-	m = typeText(m.Handle("ctrl+u"), "https://api.new.example.com:6443").Handle("enter")
+	m = typeText(m.Handle("ctrl+u"), "http://api.new.example.com:6443").Handle("enter")
+	if !strings.Contains(strip(m), "enter a URL like") {
+		t.Errorf("http accepted:\n%s", strip(m))
+	}
+	// Another host gets the saved login: asked first, "no" is preselected.
+	m = typeText(m.Handle("ctrl+u"), "https://api.other.example.com:6443").Handle("enter")
+	if !strings.Contains(strip(m), "Send the login of prod to another server?") || !strings.Contains(strip(m), "https://api.other.example.com:6443") {
+		t.Errorf("no question:\n%s", strip(m))
+	}
+	m = m.Handle("enter").Handle("s").Handle("ctrl+u")
+	m = typeText(m, "https://api.new.example.com:6443").Handle("enter").Handle("up").Handle("enter")
 	m = m.Handle("j")   // move prod down
 	m = m.Handle("esc") // back to switch
 	want := []string{

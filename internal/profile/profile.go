@@ -14,10 +14,10 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"unicode"
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 )
@@ -98,7 +98,7 @@ func read(ctx context.Context, client *http.Client, src string) (data []byte, na
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, name, fmt.Errorf("cannot load %s: the server answered %s", name, resp.Status)
+		return nil, name, fmt.Errorf("cannot load %s: the server answered %s", name, clean.Short(resp.Status, 100))
 	}
 	data, err = limited(resp.Body, name)
 	return data, name, err
@@ -126,15 +126,22 @@ func Parse(data []byte) (*Profile, error) {
 	if yaml.Unmarshal(data, &kind) == nil && kind.Kind == "Config" {
 		return nil, errors.New("this is a kubeconfig, not a cluster list; save it as ~/.kube/config.<name> and run kubewarp import")
 	}
+	// Before the strict reading: a newer format has keys this one does not know.
+	var head struct {
+		Version int `yaml:"version"`
+	}
+	if yaml.Unmarshal(data, &head) == nil && head.Version > CurrentVersion {
+		return nil, versionError(head.Version)
+	}
 	p := &Profile{}
 	if err := yaml.Load(data, p, yaml.WithKnownFields()); err != nil {
-		return nil, fmt.Errorf("not a valid cluster list: %s", printable(err.Error()))
+		return nil, fmt.Errorf("not a valid cluster list: %s", clean.Text(err.Error()))
 	}
 	switch {
 	case p.Version == 0:
 		return nil, errors.New("not a cluster list: version: 1 is missing")
 	case p.Version != CurrentVersion:
-		return nil, fmt.Errorf("version %d is not supported by this kubewarp (it reads version %d); run kubewarp update", p.Version, CurrentVersion)
+		return nil, versionError(p.Version)
 	case len(p.Clusters) == 0:
 		return nil, errors.New("the list has no clusters")
 	}
@@ -142,8 +149,8 @@ func Parse(data []byte) (*Profile, error) {
 	seen := map[string]bool{}
 	for i := range p.Clusters {
 		c := &p.Clusters[i]
-		if !config.ValidName(c.Name) {
-			errs = append(errs, fmt.Errorf("clusters[%d]: invalid name %q (allowed: A-Z a-z 0-9 . _ -)", i, c.Name))
+		if err := config.CheckNewName(c.Name); err != nil {
+			errs = append(errs, fmt.Errorf("clusters[%d]: %w", i, err))
 			continue
 		}
 		if seen[c.Name] {
@@ -175,6 +182,10 @@ func Parse(data []byte) (*Profile, error) {
 	return p, nil
 }
 
+func versionError(v int) error {
+	return fmt.Errorf("version %d is not supported by this kubewarp (it reads version %d); run kubewarp update", v, CurrentVersion)
+}
+
 // checkServer accepts https URLs in printable ASCII without credentials, so what is shown
 // before the user confirms is what the clients connect to.
 func checkServer(s string) error {
@@ -184,14 +195,4 @@ func checkServer(s string) error {
 		return fmt.Errorf("invalid server %q (like https://api.example.com:6443)", s)
 	}
 	return nil
-}
-
-// printable replaces control characters, which could change what the terminal shows.
-func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r != '\n' && !unicode.IsPrint(r) {
-			return '?'
-		}
-		return r
-	}, s)
 }

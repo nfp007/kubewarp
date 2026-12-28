@@ -119,3 +119,14 @@ func TestTrustedFingerprints(t *testing.T) {
 		t.Errorf("marshal: %s %v", out, err)
 	}
 }
+
+func TestCheckNewName(t *testing.T) {
+	for n, want := range map[string]string{
+		"dev": "", "lock-1": "", "a-b": "",
+		"lock": "lock file", "prod.lock": "lock file", "-x": "option", "a b": "allowed", "": "allowed",
+	} {
+		if err := CheckNewName(n); (err == nil) != (want == "") || (err != nil && !strings.Contains(err.Error(), want)) {
+			t.Errorf("%q: %v, want %q", n, err, want)
+		}
+	}
+}

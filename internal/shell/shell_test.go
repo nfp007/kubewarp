@@ -35,7 +35,10 @@ func TestShellsEvaluate(t *testing.T) {
 			}
 			script := Select(sh, kc, "dev") + `echo "$KUBECONFIG|$KUBEWARP_CLUSTER"` + "\n" +
 				Unselect(sh, "/none") + `echo "$KUBECONFIG|$KUBEWARP_CLUSTER"` + "\n"
-			out, err := exec.Command(bin, "-c", script).CombinedOutput()
+			cmd := exec.Command(bin, "-c", script)
+			cmd.Dir = t.TempDir() // not the developer's settings
+			cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + cmd.Dir}
+			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
@@ -105,6 +108,7 @@ func TestGuard(t *testing.T) {
 			script := code + `
 oc get pods; ` + rc + `
 oc version --client
+oc version --client=true
 oc --kubeconfig=/x get pods
 oc help
 ` + Select(sh, "/k/config.dev", "dev") + `oc get pods
@@ -114,7 +118,7 @@ oc login -w; ` + rc + "\n"
 			out, _ := cmd.CombinedOutput()
 			want := []string{
 				"oc: no cluster selected; run kw", "rc=1",
-				"ran version --client", "ran --kubeconfig=/x get pods", "ran help",
+				"ran version --client\n", "ran version --client=true", "ran --kubeconfig=/x get pods", "ran help",
 				"ran get pods", "ran login -w", "rc=0",
 			}
 			got := string(out)
@@ -160,8 +164,8 @@ func TestSegment(t *testing.T) {
 			t.Errorf("arrow %s %s = %q, want %q", tc.sh, tc.color, got, tc.want)
 		}
 	}
-	if Hex("orange") != "ffaf00" || Hex("bogus") != "0087ff" || TextColor("cyan") != "black" || TextColor("red") != "white" {
-		t.Error("Hex/TextColor")
+	if TextColor("cyan") != "black" || TextColor("red") != "white" {
+		t.Error("TextColor")
 	}
 }
 
@@ -314,6 +318,85 @@ func TestPromptHookWithoutKubewarp(t *testing.T) {
 			}
 			if got := strings.TrimSpace(string(out)); got != "orig> rc=1" {
 				t.Errorf("got %q", got)
+			}
+		})
+	}
+}
+
+// runShell runs script in sh with bin first in PATH and a home directory of its own.
+func runShell(t *testing.T, sh, bin, script string) string {
+	t.Helper()
+	path, err := exec.LookPath(sh)
+	if err != nil {
+		t.Skipf("%s not installed", sh)
+	}
+	args := []string{"-c", script}
+	if sh == "zsh" {
+		args = []string{"-fc", script}
+	}
+	cmd := exec.Command(path, args...)
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + cmd.Dir}
+	out, _ := cmd.CombinedOutput()
+	if _, err := os.Stat(filepath.Join(cmd.Dir, "PWNED")); err == nil {
+		t.Errorf("%s ran code from the completion data", sh)
+	}
+	return string(out)
+}
+
+func fakeKubewarp(t *testing.T, script string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kubewarp"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestBashCompletion(t *testing.T) {
+	bin := fakeKubewarp(t, `printf 'prod\thttps://api:6443\n$(touch$IFS$HOME/PWNED)\tx\npre*\ty\ndev\t$(touch $HOME/PWNED)\n'`)
+	code, err := Init("bash", Options{Fn: "kw", NonePath: "/none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete := func(words string, n string) string {
+		return runShell(t, "bash", bin, code+"COMP_WORDS=("+words+"); COMP_CWORD="+n+"; __kubewarp_complete_kw; printf '%s,' \"${COMPREPLY[@]}\"")
+	}
+	for _, tt := range [][3]string{
+		{"kw p", "1", "prod,pre*,"},
+		{"kw prod", "1", "prod,"},
+		{`kw ""`, "1", "prod,$(touch$IFS$HOME/PWNED),pre*,dev,"},
+		{"kw '*'", "1", ","},
+		{"kw login d", "2", "dev,"},
+		{"kw list d", "2", ","},
+		{"kw import d", "2", ","}, // left to bash: file names
+	} {
+		if got := complete(tt[0], tt[1]); got != tt[2] {
+			t.Errorf("%s: %q, want %q", tt[0], got, tt[2])
+		}
+	}
+}
+
+// Aliases the user has must not break the integration, and one of the switch function
+// must not hide it.
+func TestInitWithAliases(t *testing.T) {
+	bin := fakeKubewarp(t, `echo "echo switched"`)
+	for _, sh := range []string{"bash", "zsh"} {
+		t.Run(sh, func(t *testing.T) {
+			code, err := Init(sh, Options{Fn: "k", NonePath: "/none", StatusDir: "/s", Guard: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pre := "alias k=kubectl kubectl=kubecolor oc=ocolor\n"
+			if sh == "bash" {
+				pre = "shopt -s expand_aliases\n" + pre
+			}
+			// eval as in the startup file: aliases apply to the generated code.
+			script := pre + "eval " + posixQuote(code) + "\neval 'k prod'\nalias kubectl\n\\kubectl get pods\ntype kubecolor\n"
+			out := runShell(t, sh, bin, script)
+			if !strings.Contains(out, "switched") || !strings.Contains(out, "kubecolor") || !strings.Contains(out, "kubectl: no cluster selected; run k") ||
+				strings.Contains(out, "parse error") || strings.Contains(out, "is a function") || strings.Contains(out, "shell function") {
+				t.Errorf("%s", out)
 			}
 		})
 	}

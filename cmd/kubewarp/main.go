@@ -1,5 +1,5 @@
-// Command kubewarp switches kube configs, keeps their login status fresh and integrates
-// with OpenShift MCP servers. See docs/features.md for what is implemented.
+// Command kubewarp switches kube configs and keeps their login status fresh. See
+// docs/features.md for what is implemented and planned.
 package main
 
 import (

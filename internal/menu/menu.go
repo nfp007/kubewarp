@@ -19,6 +19,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/keymap"
 )
 
@@ -63,7 +64,8 @@ type Result struct {
 
 // Ops runs checks and logins for the menu. Functions may be nil.
 type Ops struct {
-	Ctx   context.Context
+	Ctx context.Context
+	// Check and the logins return no state if they could not run; detail then says why.
 	Check func(ctx context.Context, name string) (state, detail string)
 	// Login runs a login without a terminal. needsTerminal reports that the login
 	// could not finish without asking the user (oc's certificate prompt).
@@ -85,6 +87,8 @@ type CertPrompt struct {
 	Lines   []string // the certificates (and why nothing can be done, if so)
 	Actions []string // CertTrust, CertInsecure, CertRemove, CertSecure; none: nothing to do
 	ID      string   // identifies the certificates shown
+	// Changed: a certificate the user accepted was replaced by one that is not trusted.
+	Changed bool
 }
 
 // Certificate actions (the same values as the check package's).
@@ -306,6 +310,22 @@ func (m Model) expired() []string {
 	return names
 }
 
+// Paste adds pasted text to the open input field or the search; elsewhere it is ignored.
+func (m Model) Paste(text string) Model {
+	text = clean.Pasted(text)
+	switch {
+	case m.dialog != nil && m.dialog.input:
+		d := *m.dialog
+		d.err = ""
+		d.value += text
+		m.dialog = &d
+	case m.dialog == nil && m.searching:
+		m.filter += text
+		m.cursor = 0
+	}
+	return m
+}
+
 // In search mode printable keys edit the filter; navigation keys stay fixed so that
 // letters bound to actions can be typed.
 func (m Model) handleSearch(key string) Model {
@@ -361,7 +381,7 @@ func (m Model) run(name, kind string) tea.Cmd {
 // It implements tea.ExecCommand.
 type terminalLogin struct {
 	ctx           context.Context
-	name          string
+	name, reason  string
 	f             func(ctx context.Context, name string, in io.Reader, out io.Writer) (string, string)
 	in            io.Reader
 	out           io.Writer
@@ -373,14 +393,19 @@ func (t *terminalLogin) SetStdout(w io.Writer) { t.out = w }
 func (t *terminalLogin) SetStderr(io.Writer)   {}
 
 func (t *terminalLogin) Run() error {
-	fmt.Fprintf(t.out, "\n%s: oc needs an answer about the server certificate; the terminal is yours until the login ends.\n", t.name)
+	reason := t.reason
+	if reason == "" {
+		reason = "the login needs your input"
+	}
+	fmt.Fprintf(t.out, "\n%s: %s; the terminal is yours until the login ends.\n", t.name, clean.Line(reason))
 	t.state, t.detail = t.f(t.ctx, t.name, t.in, t.out)
 	return nil
 }
 
-// loginInTerminal returns the command that hands the terminal to the login of name.
-func (m Model) loginInTerminal(name string) tea.Cmd {
-	t := &terminalLogin{ctx: m.ops.Ctx, name: name, f: m.ops.LoginTerminal}
+// loginInTerminal returns the command that hands the terminal to the login of name; reason
+// says why it needs it.
+func (m Model) loginInTerminal(name, reason string) tea.Cmd {
+	t := &terminalLogin{ctx: m.ops.Ctx, name: name, reason: reason, f: m.ops.LoginTerminal}
 	return tea.Exec(t, func(error) tea.Msg {
 		return resultMsg{name: name, state: t.state, detail: t.detail}
 	})
@@ -399,6 +424,7 @@ func (m Model) Init() tea.Cmd {
 
 // Apply records a background result.
 func (m Model) Apply(name, state, detail string) Model {
+	check := m.busy[name] == busyCheck
 	busy := make(map[string]string, len(m.busy))
 	for k, v := range m.busy {
 		if k != name {
@@ -406,14 +432,20 @@ func (m Model) Apply(name, state, detail string) Model {
 		}
 	}
 	m.busy = busy
-	if state == "" {
+	if state == "" && detail == "" {
 		return m
 	}
 	rows := make([]Row, len(m.rows))
 	copy(rows, m.rows)
 	for i := range rows {
-		if rows[i].Name == name {
-			rows[i].State, rows[i].Detail = state, detail
+		if rows[i].Name != name {
+			continue
+		}
+		rows[i].Detail = detail
+		// Without a state, detail says why the check or login could not run. A failed
+		// login leaves the state as it was; after a failed check it is not known.
+		if state != "" || check {
+			rows[i].State = state
 		}
 	}
 	m.rows = rows
@@ -439,7 +471,7 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 	case resultMsg:
 		if msg.needsTerminal && m.ops != nil && m.ops.LoginTerminal != nil {
-			return m, m.loginInTerminal(msg.name) // row stays busy with the login
+			return m, m.loginInTerminal(msg.name, msg.detail) // row stays busy with the login
 		}
 		return m.Apply(msg.name, msg.state, msg.detail), nil
 	case termDoneMsg:
@@ -450,6 +482,8 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 	case tea.KeyPressMsg:
 		m = m.Handle(msg.String())
+	case tea.PasteMsg:
+		m = m.Paste(msg.Content)
 	}
 	return m.drain()
 }
@@ -527,6 +561,27 @@ func CertOnly(name string, pr CertPrompt, resolve func(action string) error) Mod
 	return m.askCert(name, pr, "", resolve, Result{Kind: Cancelled})
 }
 
+// ProgramOnly is a menu with nothing but the question whether the login program of name
+// may run. It starts on no; allow is called only for a yes.
+func ProgramOnly(name string, lines []string, allow func() error) Model {
+	m := Model{exitAfter: true}
+	return m.open(dialog{
+		title: name + ": allow this program?", warn: true, body: lines, cursor: 1,
+		options: []option{
+			{value: "yes", label: "allow it for this cluster", style: plain},
+			{value: "", label: "do not run it", style: plain},
+		},
+		apply: func(m Model, v string) (Model, error) {
+			if v != "" {
+				if err := allow(); err != nil {
+					return m, err
+				}
+			}
+			return m.finish(Result{Kind: Cancelled}), nil
+		},
+	})
+}
+
 // askCert opens the certificate dialog; the menu ends with res after any choice. It
 // starts on "change nothing" when the choices lower security, so that Enter pressed too
 // often accepts nothing.
@@ -547,9 +602,11 @@ func (m Model) askCert(name string, pr CertPrompt, hint string, resolve func(act
 	title, cursor := name+": server certificate not trusted", len(opts)-1
 	if len(pr.Actions) > 0 && (pr.Actions[0] == CertRemove || pr.Actions[0] == CertSecure) {
 		title, cursor = name+": the system trusts the servers now", 0
+	} else if pr.Changed {
+		title = name + ": server certificate CHANGED"
 	}
 	return m.open(dialog{
-		title: title, body: pr.Lines, options: opts, cursor: cursor, hint: hint,
+		title: title, warn: pr.Changed, body: pr.Lines, options: opts, cursor: cursor, hint: hint,
 		apply: func(m Model, v string) (Model, error) {
 			res := res
 			if v != "" {

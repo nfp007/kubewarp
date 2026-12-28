@@ -55,7 +55,7 @@ config, and that function calls the binary and exports `KUBECONFIG` from its out
 | Path | Content |
 |---|---|
 | `~/.kube/config.<name>` | One kubeconfig per cluster. kubewarp reads and refreshes them; it never merges them. |
-| `~/.config/kubewarp/config.yaml` | Clusters (type, colour, order), key bindings, update settings, profile source. Schema has a `version:` field. |
+| `~/.config/kubewarp/config.yaml` | Clusters (type, colour, order, accepted certificates and login programs), key bindings, diagnostics. Schema has a `version:` field. |
 | `~/.cache/kubewarp/status/<name>.json` | Last known status per cluster: time, state (`valid`, `expired`, `reachable`, `trusted`, `insecure`, `untrusted`, `unreachable`, `broken`), detail. |
 | `~/.local/state/kubewarp/none.kubeconfig` | Placeholder kubeconfig for "no cluster selected". |
 
@@ -73,7 +73,8 @@ re-checks stale entries in parallel and updates each row as its result arrives.
 - `valid` and `reachable` entries are trusted for 60 seconds.
 - Every other state is re-checked each time a menu opens.
 - Every login, from any entry point, writes its result to the cache.
-- One check per cluster at a time, across processes (file lock).
+- One check with `oc` or `kubectl` per cluster at a time, across processes (file lock). The
+  credential-free check of [ADR 0004](0004-login-programs.md) takes no lock.
 
 ### Login flow
 
@@ -105,19 +106,26 @@ only adds clusters. The allowlist, diagnostics and the recorded source follow.
 
 ### Updates
 
+Planned, not built:
+
 - At most once a day, kubewarp checks the latest GitHub release in the background
   (2 s timeout, cached) and prints one line when a newer version exists. Off with
   `update.check: false` or `KUBEWARP_NO_UPDATE_CHECK=1`.
-- `kubewarp update` downloads the release, verifies its checksum, replaces the binary
-  atomically, then migrates the config, refreshes the shell integration and re-syncs MCP
-  entries.
+- After an update: migrate the config and re-sync MCP entries.
+
+Built:
+
+- `kubewarp update` downloads the release, verifies its signature and checksum and replaces
+  the binary atomically. The shell setup calls the binary, so it needs no refresh.
 - When installed by a package manager, kubewarp does not replace itself and names the
   package manager command instead.
 
 ### Build and release
 
 - Tool versions pinned in `mise.toml`; CI uses the same file.
-- goreleaser builds archives, `checksums.txt` and SBOMs. Signing (cosign) comes later.
+- goreleaser builds archives, `checksums.txt` and SBOMs, and signs `checksums.txt` with an
+  ECDSA P-256 key. Not cosign or GitHub attestations: users would need another program to
+  check them, while this needs only Go's standard library and `openssl`.
 - Conventional Commits; the changelog is generated from them.
 
 ## Alternatives considered

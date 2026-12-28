@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nfp007/kubewarp/internal/check"
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/importer"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
@@ -88,9 +89,18 @@ func clustersStep(ctx context.Context, env Env, a *asker, st *steps, p paths.Pat
 		st.action("none; correct the file, then run kubewarp setup again")
 		return exitError{ExitError}
 	}
-	pend, err := importer.Pending(cfg, p.KubeDir)
-	if err != nil {
-		pend = nil // no kube dir yet
+	files, _ := importer.Scan(cfg, p.KubeDir, reservedNames()) // an error: no kube dir yet
+	var pend []config.Cluster
+	var skipped, programs []string
+	for _, f := range files {
+		if why := f.Reason(); why != "" {
+			skipped = append(skipped, f.Name+": "+why)
+			continue
+		}
+		pend = append(pend, f.Cluster)
+		if f.Program != "" {
+			programs = append(programs, f.Name+" runs a login program: "+clean.Short(f.Program, 100))
+		}
 	}
 	dir := tilde(env, p.KubeDir)
 	found := "no kubeconfigs named config.<name> in " + dir
@@ -112,12 +122,22 @@ func clustersStep(ctx context.Context, env Env, a *asker, st *steps, p paths.Pat
 		return nil
 	}
 	st.check("your cluster list is empty; %s", found)
+	for _, l := range skipped {
+		st.more("- skipped %s", l)
+	}
+	for _, l := range programs {
+		st.more("- %s", l)
+	}
+	if !a.yes && !env.Interactive {
+		st.action("none: no terminal to ask; add clusters with: kubewarp import")
+		return nil
+	}
 	if a.yes {
 		if len(pend) == 0 {
 			st.action("none; add clusters later")
 			return nil
 		}
-		return importFound(env, st, p, cfg, dryRun)
+		return importFound(env, st, p, pend, dryRun)
 	}
 	var options []string
 	if len(pend) > 0 {
@@ -137,7 +157,7 @@ func clustersStep(ctx context.Context, env Env, a *asker, st *steps, p paths.Pat
 	case a.eof || n == len(options):
 		return nil
 	case len(pend) > 0 && n == 1:
-		return importFound(env, st, p, cfg, dryRun)
+		return importFound(env, st, p, pend, dryRun)
 	}
 	for {
 		src := a.text(lineIndent+"File or https address (Enter = skip)", "")
@@ -165,16 +185,18 @@ func joinNames(cls []config.Cluster) string {
 	return out
 }
 
-func importFound(env Env, st *steps, p paths.Paths, cfg *config.Config, dryRun bool) error {
-	res, err := importer.Import(cfg, p.KubeDir)
-	if err != nil {
-		return err
-	}
+// importFound adds the kubeconfigs the user was shown.
+func importFound(env Env, st *steps, p paths.Paths, found []config.Cluster, dryRun bool) error {
 	if dryRun {
-		st.action("would add %s to %s", plural(len(res.Added), "cluster"), tilde(env, p.ConfigFile()))
+		st.action("would add %s to %s", plural(len(found), "cluster"), tilde(env, p.ConfigFile()))
 		return nil
 	}
-	if err := cfg.Save(p.ConfigFile()); err != nil {
+	names := make([]string, 0, len(found))
+	for _, cl := range found {
+		names = append(names, cl.Name)
+	}
+	res, err := newStore(p).Import(names)
+	if err != nil {
 		return err
 	}
 	st.more("✓ %s added to %s", plural(len(res.Added), "cluster"), tilde(env, p.ConfigFile()))
@@ -187,14 +209,18 @@ type toolCheck struct {
 	Need       int      // clusters that need it
 	For        string   // what needs it
 	Clusters   []string // login plugin: the clusters that log in with it
+	LoginOnly  bool     // only a login needs it; checks work without
 }
 
-func (t toolCheck) missing() bool { return t.Path == "" && t.Need > 0 }
+func (t toolCheck) missing() bool { return t.Path == "" && t.Need > 0 && !t.LoginOnly }
 
 func (t toolCheck) String() string {
+	t.Name = clean.Line(t.Name) // may come from a kubeconfig
 	switch {
 	case t.Path != "":
 		return fmt.Sprintf("✓ %-8s %s", t.Name, t.Path)
+	case t.LoginOnly:
+		return fmt.Sprintf("- %-8s not found; you may need it to log in to %s", t.Name, strings.Join(t.Clusters, ", "))
 	case len(t.Clusters) > 0:
 		return fmt.Sprintf("✗ %-8s not found; login program of %s", t.Name, strings.Join(t.Clusters, ", "))
 	case t.Need > 0:
@@ -221,12 +247,13 @@ func checkTools(env Env, p paths.Paths, cfg *config.Config) []toolCheck {
 		if m, ok := check.MethodOf(info); ok {
 			programs = m.Programs
 		}
-		for _, name := range programs {
+		for n, name := range programs {
 			i := slices.IndexFunc(out, func(t toolCheck) bool { return t.Name == name })
 			if i < 0 {
 				i = len(out)
-				out = append(out, toolCheck{Name: name})
+				out = append(out, toolCheck{Name: name, LoginOnly: true})
 			}
+			out[i].LoginOnly = out[i].LoginOnly && n > 0
 			out[i].Need++
 			out[i].Clusters = append(out[i].Clusters, cl.Name)
 		}
@@ -275,9 +302,12 @@ func toolsStep(env Env, st *steps, p paths.Paths) {
 // will look, so a font without Powerline symbols is visible before choosing.
 func promptStep(env Env, a *asker, st *steps, targets []setup.Target, f *setupFlags) {
 	st.next("Prompt")
+	fresh := true
 	// The first shell that has a prompt chosen (a Powerlevel10k zsh has none).
 	for _, t := range targets {
-		if o, ok := setup.Installed(t); ok && o.Prompt != "" {
+		o, ok := setup.Installed(t)
+		fresh = fresh && !ok
+		if ok && o.Prompt != "" {
 			if !f.promptSet {
 				f.opts.Prompt = o.Prompt
 			}
@@ -314,6 +344,14 @@ func promptStep(env Env, a *asker, st *steps, targets []setup.Target, f *setupFl
 		st.check("✓ your prompt shows the selected cluster (%s)", f.opts.Prompt)
 	default:
 		st.check("your prompt does not show the selected cluster")
+	}
+	// --yes takes the default of a new setup and leaves an existing one as it is;
+	// --prompt-right alone needs some style.
+	right := f.promptRightSet && f.opts.PromptRight
+	if !shown && ((a.yes && fresh) || (right && (a.yes || !env.Interactive))) {
+		f.opts.Prompt = shell.PromptPlain
+		st.action("show it (plain); change it with: kubewarp setup --prompt plain|arrow|none")
+		return
 	}
 	if a.yes || !env.Interactive {
 		st.action("none; change it with: kubewarp setup --prompt plain|arrow|none")

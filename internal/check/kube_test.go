@@ -139,13 +139,18 @@ func TestCloudMissingProgramAndOffline(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, "kubectl")
 	cloud(t, f, "https://dev.example.com", `{command: gke-gcloud-auth-plugin}`, "x"+execFailed, false, "gke-gcloud-auth-plugin")
-	if _, err := f.chk.Check(ctx, dev); err == nil || !strings.Contains(err.Error(), "gcloud not found") {
+	if e, err := f.chk.Check(ctx, dev); err != nil || e.State != status.Expired {
+		t.Errorf("a check does not need gcloud: %+v %v", e, err)
+	}
+	if _, err := f.chk.Login(ctx, dev, IO{}); err == nil || !strings.Contains(err.Error(), "gcloud not found") {
 		t.Errorf("missing gcloud: %v", err)
 	}
 	// An unknown program keeps the network and Teleport diagnosis.
 	u := newFixture(t, "kubectl")
 	cloud(t, u, "https://dev.example.com", `{command: tsh}`, "x"+execFailed, false, "tsh")
-	if e, err := u.chk.Check(ctx, dev); err != nil || e.State != status.Unreachable {
+	allowed := dev
+	allowed.Program = kubeconfig.Info{Exec: "tsh"}.ProgramID()
+	if e, err := u.chk.Check(ctx, allowed); err != nil || e.State != status.Unreachable {
 		t.Errorf("unknown program: %+v %v", e, err)
 	}
 	g := newFixture(t, "kubectl")
@@ -202,5 +207,19 @@ func TestSelfLogin(t *testing.T) {
 	m, _ := MethodOf(cfg)
 	if out, err := g.chk.loginKube(ctx, dev, cfg, m, status.Entry{}, "", IO{}); err != nil || !out.NeedsTerminal || slices.Contains(m.Programs, "az") {
 		t.Errorf("device code: %+v %v", out, err)
+	}
+}
+
+// Where the probe address is blocked, an answer of the cluster shows that the network
+// works: the failed login program means expired.
+func TestCloudBlockedProbeAddress(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	f := newFixture(t, "kubectl")
+	cloud(t, f, srv.URL, `{command: aws, args: [get-token]}`, "Error loading SSO Token"+execFailed, false, "aws")
+	f.online = false
+	f.chk.SystemRoots = poolOf(srv)
+	if e, err := f.chk.Check(context.Background(), dev); err != nil || e.State != status.Expired {
+		t.Errorf("%+v %v", e, err)
 	}
 }

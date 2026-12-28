@@ -39,8 +39,8 @@ func updateCmd(env Env) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "update",
 		Short: "Update kubewarp to the latest release",
-		Long: `Download the latest release, check it against the release's checksums.txt and replace
-this kubewarp binary. Your clusters, settings and shell setup stay as they are.`,
+		Long: `Download the latest release, check its signature and checksum and replace this kubewarp
+binary. Your clusters, settings and shell setup stay as they are.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), updateTimeout)

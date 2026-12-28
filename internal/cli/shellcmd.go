@@ -12,11 +12,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nfp007/kubewarp/internal/check"
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/keymap"
 	"github.com/nfp007/kubewarp/internal/menu"
 	"github.com/nfp007/kubewarp/internal/paths"
 	"github.com/nfp007/kubewarp/internal/shell"
 	"github.com/nfp007/kubewarp/internal/status"
+	"github.com/nfp007/kubewarp/internal/version"
 )
 
 // shellCmd is what the kw function calls. Its stdout is evaluated by the shell, so only
@@ -45,6 +47,9 @@ func shellCmd(env Env) *cobra.Command {
 			case slices.Contains([]string{"-h", "--help", "help"}, args[0]):
 				fmt.Fprint(env.Stderr, shellHelp(fnName(env)))
 				return nil
+			case args[0] == "--version":
+				fmt.Fprintln(env.Stderr, version.String())
+				return nil
 			case args[0] == "manage" || args[0] == "new":
 				mode, name, ok := manageArgs(args)
 				if !ok {
@@ -58,7 +63,7 @@ func shellCmd(env Env) *cobra.Command {
 			case len(args) > 1:
 				return usagef("usage: %s [name | none | manage | new | %s]", fnName(env), joinBar(ksSubcommands))
 			}
-			return shellSelect(env, sh, args[0])
+			return shellSelect(env, sh, args[0], false)
 		},
 	}
 }
@@ -72,6 +77,7 @@ var ksHelp = [][2]string{
 	{"list", "clusters with cached status"},
 	{"import [source]", "add new ~/.kube/config.<name> files, or the clusters of a shared list"},
 	{"doctor", "check the setup (config, oc, kubectl)"},
+	{"setup", "set up your shell, the prompt and the clusters"},
 	{"manage", "add, rename, recolour, reorder, delete clusters"},
 	{"new [name]", "create a cluster (browser login for OpenShift)"},
 	{"update", "update kubewarp to the latest release"},
@@ -99,7 +105,7 @@ func fnName(env Env) string {
 	return shell.DefaultFn
 }
 
-var ksSubcommands = []string{"list", "ls", "import", "check", "login", "doctor", "version", "update", "uninstall"}
+var ksSubcommands = []string{"list", "ls", "import", "check", "login", "doctor", "setup", "version", "update", "uninstall"}
 
 func joinBar(s []string) string {
 	out := ""
@@ -112,7 +118,9 @@ func joinBar(s []string) string {
 	return out
 }
 
-func shellSelect(env Env, sh, name string) error {
+// shellSelect switches to name. certAnswered: the user decided about its certificate in the
+// menu, so the switch does not ask again.
+func shellSelect(env Env, sh, name string, certAnswered bool) error {
 	p, cfg, err := load(env)
 	if err != nil {
 		return err
@@ -120,12 +128,17 @@ func shellSelect(env Env, sh, name string) error {
 	cl, ok := cfg.Find(name)
 	if !ok {
 		fn := fnName(env)
-		return fmt.Errorf("unknown cluster %q (%s list shows them; new kubeconfigs: %s import)", name, fn, fn)
+		return usagef("unknown cluster %q (%s list shows them; new kubeconfigs: %s import)", name, fn, fn)
 	}
 	path := p.KubeConfig(cl.Name)
 	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("cluster %q: %w", cl.Name, err)
 	}
+	// Before the switch: once selected, any oc or kubectl command would run the program.
+	if cl, ok = allowProgram(env, p, newChecker(env, p, cfg), cl); !ok {
+		return exitError{check.CodeAuth}
+	}
+	env.Interactive = env.Interactive && !certAnswered
 	if _, err := io.WriteString(env.Stdout, shell.Select(sh, path, cl.Name)); err != nil {
 		return err
 	}
@@ -175,6 +188,21 @@ func shellMenu(env Env, sh string, mode manageMode, newName string) error {
 	for _, t := range missing {
 		warnings = append(warnings, fmt.Sprintf("%s not found: those clusters are not checked (%s doctor)", t, fnName(env)))
 	}
+	for _, t := range checkTools(env, p, cfg) {
+		if t.missing() && len(t.Clusters) > 0 {
+			names := t.Clusters
+			if len(names) > 3 {
+				names = append(slices.Clone(names[:3]), "…")
+			}
+			warnings = append(warnings, fmt.Sprintf("%s not found: login program of %s (%s doctor)", clean.Short(t.Name, 60), strings.Join(names, ", "), fnName(env)))
+		}
+	}
+	rows := buildRows(p, cfg)
+	for i, r := range rows {
+		if t := check.Tool(r.Type); slices.Contains(missing, t) && r.State != status.Broken {
+			rows[i].State, rows[i].Detail = "", (&check.MissingToolError{Tool: t}).Error()
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	chk := newChecker(env, p, cfg)
 	store := newStore(p)
@@ -187,12 +215,12 @@ func shellMenu(env Env, sh string, mode manageMode, newName string) error {
 			}
 			e, err := chk.Check(ctx, cl)
 			if err != nil {
-				return "", ""
+				return "", err.Error()
 			}
 			return e.State, e.Detail
 		},
-		// Logins started with r run in parallel without a terminal. One that needs an
-		// answer (oc's certificate prompt) is rerun by the menu with the terminal.
+		// Logins started with r run in parallel without a terminal. One that needs input,
+		// such as a device code, is rerun by the menu with the terminal.
 		Login: func(ctx context.Context, name string) (string, string, bool) {
 			cl, ok := liveCluster(store, name)
 			if !ok {
@@ -200,7 +228,7 @@ func shellMenu(env Env, sh string, mode manageMode, newName string) error {
 			}
 			out, err := chk.Login(ctx, cl, check.IO{Stdout: io.Discard, Stderr: io.Discard})
 			if err != nil {
-				return "", "", false
+				return "", err.Error(), false
 			}
 			state, detail := outcomeRow(out)
 			return state, detail, out.NeedsTerminal
@@ -212,14 +240,14 @@ func shellMenu(env Env, sh string, mode manageMode, newName string) error {
 			}
 			out, err := chk.Login(ctx, cl, check.IO{Stdin: in, Stdout: w, Stderr: w})
 			if err != nil {
-				return "", ""
+				return "", err.Error()
 			}
 			return outcomeRow(out)
 		},
 		Skip: func(r menu.Row) bool { return slices.Contains(missing, check.Tool(r.Type)) },
 	}
 	ops.Cert, ops.ResolveCert = certOps(store, chk)
-	m := menu.New(buildRows(p, cfg), current(env, p, cfg), keys, ops).WithWarnings(warnings).
+	m := menu.New(rows, current(env, p, cfg), keys, ops).WithWarnings(warnings).
 		WithTitle(fnName(env) + " — switch kube config")
 	m = withManage(env, p, cfg, chk, m, mode, newName)
 	res, err := env.RunMenu(m)
@@ -232,10 +260,7 @@ func shellMenu(env Env, sh string, mode manageMode, newName string) error {
 	}
 	switch {
 	case res.Kind == menu.Selected:
-		if res.CertAnswered {
-			env.Interactive = false // decided in the menu: the switch does not ask again
-		}
-		return shellSelect(env, sh, res.Name)
+		return shellSelect(env, sh, res.Name, res.CertAnswered)
 	case res.Kind == menu.Unselect:
 		return shellUnselect(env, sh)
 	case res.CurrentChanged && res.Current != "":

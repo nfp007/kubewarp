@@ -62,7 +62,7 @@ Setup goes through six steps. Each shows what it checked and what it does about 
 
 | File | Change |
 |---|---|
-| your shell's startup file: `~/.config/fish/conf.d/kubewarp.fish`, `~/.zshrc`, or `~/.bashrc` (`~/.bash_profile` on macOS) | fish: a new file; zsh and bash: one marked block, the rest of the file stays as it is |
+| your shell's startup file: `~/.config/fish/conf.d/kubewarp.fish`, `~/.zshrc`, or `~/.bashrc` (macOS: the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile` that exists) | fish: a new file; zsh and bash: one marked block, the rest of the file stays as it is |
 | `~/.config/kubewarp/config.yaml` | your cluster list, only if you add clusters |
 | `~/.kube/config.<name>` | one new file per cluster from a shared list; existing files are never changed |
 | `~/.local/state/kubewarp/none.kubeconfig` | an empty kubeconfig, used while no cluster is selected |
@@ -128,6 +128,7 @@ update by themselves.
 | `kw manage` | rename, recolour, reorder, edit or delete clusters |
 | `kw import` | add new `~/.kube/config.<name>` files |
 | `kw import <file or https address>` | add the clusters of a [shared list](#shared-cluster-list) |
+| `kw setup` | set up your shell, the prompt and the clusters |
 | `kw doctor` | check your setup |
 | `kw update` | update kubewarp |
 | `kw uninstall` | remove kubewarp |
@@ -167,7 +168,7 @@ Press `e` in the menu, or run `kw manage`:
 | `r` | rename (renames the kubeconfig file too) |
 | `c` | colour |
 | `y` | type: OpenShift or Kubernetes |
-| `s` | API server URL |
+| `s` | API server URL (asks before the saved login goes to another server) |
 | `e` | edit the kubeconfig in your editor |
 | `k` / `j` | move the cluster up / down in the list |
 | `d` | delete (removes the kubeconfig file too) |
@@ -248,7 +249,8 @@ Start with `kubewarp doctor`: it checks the configuration, `oc`, `kubectl` and y
 | a cluster is missing from the menu | its file must be named `~/.kube/config.<name>`; then run `kw import` |
 
 Still stuck? [Open an issue](https://github.com/nfp007/kubewarp/issues) with the output of
-`kubewarp doctor`. Remove names and paths you do not want to publish.
+`kubewarp doctor`. Remove names and paths you do not want to publish. For a security problem,
+[report it privately](SECURITY.md).
 
 ## Update and uninstall
 
@@ -258,7 +260,8 @@ Still stuck? [Open an issue](https://github.com/nfp007/kubewarp/issues) with the
 | `kubewarp uninstall` | show what will be removed, ask, then remove kubewarp and its shell setup |
 | `kubewarp uninstall --purge` | also remove your cluster list, cache and state |
 
-An update keeps your clusters and settings. Your kubeconfig files always stay where they
+An update is installed only if it is signed with kubewarp's release key. It keeps your
+clusters and settings. Your kubeconfig files always stay where they
 are. With v0.2.0, which has neither command, run the install command again to update.
 
 ## More
@@ -266,6 +269,7 @@ are. With v0.2.0, which has neither command, run the install command again to up
 - [All features](docs/features.md), including planned ones such as support for AI assistants
   that work on OpenShift clusters
 - [Install and setup in detail](docs/install.md)
+- [Security](SECURITY.md): report a problem, how releases are signed
 - [Contributing](CONTRIBUTING.md): build, test, release, design documents
 
 ## License

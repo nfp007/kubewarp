@@ -1,0 +1,38 @@
+# ADR 0004: Login programs of other clusters
+
+- Status: accepted
+- Date: 2026-12-28
+
+## Context
+
+A kubeconfig can name a program (`users[].user.exec`) that `oc` and `kubectl` run to get a
+login: `aws`, `gke-gcloud-auth-plugin`, `kubelogin`, `kubectl oidc-login`, `tsh` or any
+script. Two things follow:
+
+1. Some of them open a browser as soon as they are called. A status check of ten clusters
+   must not open ten browser windows.
+2. The kubeconfig may come from someone else. Running what it names is running their code.
+
+## Decision
+
+- **The type stays `openshift` or `kubernetes`.** How to log in is read from the kubeconfig
+  each time (`check.MethodOf`) and shown behind the type. It is not stored, so it cannot
+  disagree with the kubeconfig.
+- **Checks use the client** (`oc whoami`, `kubectl get --raw /version`), so every login
+  method works without code of its own.
+- **Except where the client would run something it should not:** a program that logs in by
+  itself, or one the user has not allowed. Then kubewarp asks the API server for `/version`
+  over TLS itself, without credentials. That shows `reachable`, `untrusted` or
+  `unreachable`, never whether the login is valid.
+- **Unknown programs need a yes, once per cluster.** `program:` in `config.yaml` holds a
+  hash of the command, its arguments and its environment; a change asks again. A known
+  name counts as known only if it is the installed program, is used in the usual way and
+  gets no settings that make it run something else.
+- **Logins** call the provider's own command with fixed arguments, without a shell.
+
+## Consequences
+
+- Clusters that use `tsh` or a script ask once on the first switch and cannot be used from
+  scripts before that.
+- `oc` and `kubectl` that the user runs directly are not covered.
+- The cloud logins are tested with stand-ins only and are marked experimental.

@@ -1,6 +1,6 @@
 // Package selfupdate finds, downloads and verifies kubewarp releases. It follows the same
-// rules as scripts/install.sh: the archive for this OS and CPU is named in checksums.txt
-// and must match its SHA-256.
+// rules as scripts/install.sh: checksums.txt must carry the signature of the release key,
+// and the archive for this OS and CPU, named there, must match its SHA-256.
 package selfupdate
 
 import (
@@ -8,8 +8,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
 	"crypto/sha256"
+	"crypto/x509"
+	_ "embed"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -19,10 +23,19 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/nfp007/kubewarp/internal/clean"
 )
 
 // Repo is where releases are published.
 const Repo = "https://github.com/nfp007/kubewarp"
+
+// PublicKey verifies releases. Only the release workflow has the private half, so someone
+// who replaces the files of a release still cannot make kubewarp install them.
+// scripts/install.sh has a copy; scripts/release-key.sh writes both. A variable for tests.
+//
+//go:embed release.pub
+var PublicKey []byte
 
 // maxSize bounds downloads and the unpacked binary (today about 5 and 12 MB).
 const maxSize = 200 << 20
@@ -32,7 +45,8 @@ type Source struct {
 	Client *http.Client
 	Repo   string // GitHub repository URL
 	// Base, if set, holds the files of one release and is used instead of the latest
-	// one: a URL or a local directory (KUBEWARP_BASE_URL, for testing and mirrors).
+	// one: an https address or a local directory (KUBEWARP_BASE_URL, for mirrors and
+	// testing). A local directory needs no signature: it is the user's own build.
 	Base string
 }
 
@@ -46,17 +60,26 @@ type Release struct {
 
 // Latest finds the newest release and its archive for goos/goarch.
 func (s Source) Latest(ctx context.Context, goos, goarch string) (Release, error) {
-	base := strings.TrimSuffix(s.Base, "/")
+	base, want := strings.TrimSuffix(s.Base, "/"), ""
 	if base == "" {
 		tag, err := s.latestTag(ctx)
 		if err != nil {
 			return Release{}, err
 		}
-		base = s.Repo + "/releases/download/" + tag
+		base, want = s.Repo+"/releases/download/"+tag, strings.TrimPrefix(tag, "v")
 	}
 	sums, err := s.read(ctx, base+"/checksums.txt")
 	if err != nil {
 		return Release{}, err
+	}
+	if !filepath.IsAbs(base) {
+		sig, err := s.read(ctx, base+"/checksums.txt.sig")
+		if err != nil {
+			return Release{}, fmt.Errorf("the release has no readable signature: %w", err)
+		}
+		if err := verify(sums, sig); err != nil {
+			return Release{}, fmt.Errorf("%s/checksums.txt: %w", base, err)
+		}
 	}
 	suffix := "_" + goos + "_" + goarch + ".tar.gz"
 	for line := range strings.Lines(string(sums)) {
@@ -65,9 +88,51 @@ func (s Source) Latest(ctx context.Context, goos, goarch string) (Release, error
 			continue
 		}
 		v := strings.TrimSuffix(strings.TrimPrefix(f[1], "kubewarp_"), suffix)
+		if want != "" && v != want {
+			return Release{}, fmt.Errorf("release %s contains the files of version %s", want, v)
+		}
 		return Release{Version: v, base: base, archive: f[1], sum: strings.ToLower(f[0])}, nil
 	}
 	return Release{}, fmt.Errorf("no kubewarp archive for %s/%s in %s/checksums.txt", goos, goarch, base)
+}
+
+// verify checks the signature of checksums.txt: ECDSA over its SHA-256, as made by
+// openssl dgst -sha256 -sign.
+func verify(sums, sig []byte) error {
+	block, _ := pem.Decode(PublicKey)
+	if block == nil {
+		return errors.New("this kubewarp has no release key to check the signature with")
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return err
+	}
+	pub, ok := key.(*ecdsa.PublicKey)
+	if !ok {
+		return fmt.Errorf("unexpected release key %T", key)
+	}
+	if sum := sha256.Sum256(sums); !ecdsa.VerifyASN1(pub, sum[:], sig) {
+		return errors.New("the signature is not from kubewarp's release key")
+	}
+	return nil
+}
+
+// do sends req, over https only, also when redirected.
+func (s Source) do(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" {
+		return nil, fmt.Errorf("%s: only https addresses and local directories are allowed", req.URL.Redacted())
+	}
+	c := *s.Client
+	c.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if r.URL.Scheme != "https" {
+			return errors.New("redirected to an address without https")
+		}
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}
+	return c.Do(req) //nolint:gosec // the release address: built in, or set by the user
 }
 
 // latestTag reads the tag from the URL that releases/latest redirects to, which needs no
@@ -77,14 +142,14 @@ func (s Source) latestTag(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resp, err := s.Client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return "", fmt.Errorf("cannot look up the latest release: %w", err)
 	}
 	_ = resp.Body.Close()
 	tag := path.Base(resp.Request.URL.Path)
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(tag, "v") {
-		return "", fmt.Errorf("no release found at %s (%s)", s.Repo, resp.Status)
+		return "", fmt.Errorf("no release found at %s (%s)", s.Repo, clean.Short(resp.Status, 100))
 	}
 	return tag, nil
 }
@@ -125,13 +190,13 @@ func (s Source) read(ctx context.Context, from string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.Client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("download failed: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download failed: %s: %s", from, resp.Status)
+		return nil, fmt.Errorf("download failed: %s: %s", from, clean.Short(resp.Status, 100))
 	}
 	return readLimited(resp.Body, from)
 }

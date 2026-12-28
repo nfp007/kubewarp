@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/nfp007/kubewarp/internal/palette"
 )
 
 // DefaultFn is the default name of the switch function.
@@ -50,6 +52,7 @@ func Init(sh string, o Options) (string, error) {
 end
 complete -c %[1]s -e
 complete -c %[1]s -f -n '__fish_is_first_arg' -a '(command kubewarp shell complete 1 2>/dev/null)'
+complete -c %[1]s -F -n '__fish_seen_subcommand_from import'
 complete -c %[1]s -f -n '__fish_seen_subcommand_from login check' -a '(command kubewarp shell complete 2 2>/dev/null)'
 if not set -q KUBEWARP_CLUSTER
     set -gx KUBECONFIG %[2]s
@@ -64,7 +67,7 @@ end
         switch "$args[1]"
             case '' help completion __complete __completeNoDesc -h --help
             case version
-                if not contains -- --client $args
+                if not string match -q -r -- '^--client(=|$)' $args
                     __kubewarp_refuse $bin
                     return 1
                 end
@@ -96,7 +99,10 @@ end
 		}
 		b.WriteString(promptHook(sh, o))
 	case "bash", "zsh":
-		fmt.Fprintf(&b, `%[1]s() {
+		// "function name", not "name()": there an alias of that name would be expanded,
+		// which breaks the definition. An alias of the switch function would hide it.
+		fmt.Fprintf(&b, `unalias %[1]s 2>/dev/null
+function %[1]s {
   local __kw_code __kw_rc
   __kw_code="$(KUBEWARP_FN=%[1]s command kubewarp shell %[3]s "$@")"
   __kw_rc=$?
@@ -112,14 +118,23 @@ fi
   local pos=$COMP_CWORD
   [ "$pos" -gt 2 ] && return 0
   [ "$pos" -eq 2 ] && case "${COMP_WORDS[1]}" in login|check) ;; *) return 0 ;; esac
-  local IFS=$'\n'
-  COMPREPLY=($(compgen -W "$(command kubewarp shell complete "$pos" 2>/dev/null | cut -f1)" -- "${COMP_WORDS[COMP_CWORD]}"))
+  # No candidates (import): bash completes file names, see "-o default".
+  # Not compgen -W: it would run code in the words.
+  local cur="${COMP_WORDS[COMP_CWORD]}" word rest
+  COMPREPLY=()
+  while IFS=$'\t' read -r word rest; do
+    [ -n "$word" ] && [ "${word:0:${#cur}}" = "$cur" ] && COMPREPLY+=("$word")
+  done <<<"$(command kubewarp shell complete "$pos" 2>/dev/null)"
 }
-complete -F __kubewarp_complete_%[1]s %[1]s
+complete -o default -F __kubewarp_complete_%[1]s %[1]s
 `, o.Fn)
 		} else {
 			fmt.Fprintf(&b, `__kubewarp_complete_%[1]s() {
   local -a items
+  if (( CURRENT == 3 )) && [[ $words[2] == import ]]; then
+    _files
+    return
+  fi
   if (( CURRENT == 2 )); then
     items=("${(@f)$(command kubewarp shell complete 1 --zsh 2>/dev/null)}")
   elif (( CURRENT == 3 )) && [[ $words[2] == (login|check) ]]; then
@@ -153,8 +168,8 @@ complete -F __kubewarp_complete_%[1]s %[1]s
   fi
   return $rc
 }
-oc() { __kubewarp_guard oc "$@"; }
-kubectl() { __kubewarp_guard kubectl "$@"; }
+function oc { __kubewarp_guard oc "$@"; }
+function kubectl { __kubewarp_guard kubectl "$@"; }
 `, o.Fn, posixQuote(o.NonePath), posixQuote(o.StatusDir))
 		}
 		b.WriteString(promptHook(sh, o))
@@ -188,16 +203,10 @@ func Unselect(sh, nonePath string) string {
 	return fmt.Sprintf("export KUBECONFIG=%s KUBEWARP_CLUSTER=''\n", posixQuote(nonePath))
 }
 
-// ANSI 256-colour codes of the cluster colours (same as the menu).
-var colorCodes = map[string]string{
-	"red": "196", "green": "46", "yellow": "226", "blue": "33", "magenta": "201",
-	"cyan": "51", "orange": "214", "white": "231", "black": "240",
-}
-
 // Colorize wraps text in the bold cluster colour, with the markers the shell's prompt
 // needs to know the escape codes take no space ("" or "fish": none).
 func Colorize(sh, color, text string) string {
-	code := colorCode(color)
+	code := palette.Code(color)
 	on, off := "\033[1;38;5;"+code+"m", "\033[0m"
 	switch sh {
 	case "bash":
@@ -349,20 +358,13 @@ const ArrowGlyph = "\ue0b0"
 // light colours get black text on their background.
 var light = map[string]bool{"yellow": true, "cyan": true, "white": true, "orange": true}
 
-func colorCode(color string) string {
-	if code, ok := colorCodes[color]; ok {
-		return code
-	}
-	return colorCodes["blue"]
-}
-
 // Segment renders text for a prompt: plain = bold text in the colour (Colorize); arrow =
 // a block in the colour followed by the Powerline arrow and a space.
 func Segment(sh, style, color, text string) string {
 	if style != PromptArrow {
 		return Colorize(sh, color, text)
 	}
-	code, fg := colorCode(color), "231"
+	code, fg := palette.Code(color), "231"
 	if light[color] {
 		fg = "16"
 	}
@@ -378,15 +380,6 @@ func Segment(sh, style, color, text string) string {
 	return wrap("\033[1;38;5;"+fg+";48;5;"+code+"m") + " " + promptText(sh, text) + " " +
 		wrap("\033[0;38;5;"+code+"m") + ArrowGlyph + wrap("\033[0m") + " "
 }
-
-// xterm 256-colour palette entries of colorCodes, for fish's set_color.
-var hexColors = map[string]string{
-	"196": "ff0000", "46": "00ff00", "226": "ffff00", "33": "0087ff", "201": "ff00ff",
-	"51": "00ffff", "214": "ffaf00", "231": "ffffff", "240": "585858",
-}
-
-// Hex returns the colour as an RGB hex string (for fish's set_color).
-func Hex(color string) string { return hexColors[colorCode(color)] }
 
 // TextColor returns the text colour for a block in color: black on light colours.
 func TextColor(color string) string {

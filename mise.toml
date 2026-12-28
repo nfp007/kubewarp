@@ -23,9 +23,14 @@ run = "go build -trimpath -ldflags '-s -w -X github.com/nfp007/kubewarp/internal
 description = "Run unit tests"
 run = "go test ./..."
 
+[tasks.test-race]
+description = "Run unit tests with the race detector (needs a C compiler)"
+run = "CGO_ENABLED=1 go test -race ./..."
+
 [tasks.lint]
 description = "Lint Go code and shell scripts"
 run = [
+  "go mod tidy -diff",
   "golangci-lint run",
   "shellcheck scripts/*.sh",
   "shfmt -d -i 2 -ci scripts",
@@ -41,7 +46,18 @@ run = "govulncheck ./..."
 
 [tasks.snapshot]
 description = "Local release build into dist/ (no publish)"
-run = "goreleaser release --snapshot --clean"
+run = "goreleaser release --snapshot --clean --skip=sign"
+
+[tasks.release-test]
+description = "Local release build signed with a throwaway key; checks the signature (needs openssl)"
+run = '''
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+openssl ecparam -name prime256v1 -genkey -noout -out "$d/key"
+openssl pkey -in "$d/key" -pubout -out "$d/pub"
+KUBEWARP_SIGNING_KEY_FILE="$d/key" goreleaser release --snapshot --clean
+openssl dgst -sha256 -verify "$d/pub" -signature dist/checksums.txt.sig dist/checksums.txt
+'''
 
 [tasks.install-dev]
 description = "Install the dev build into ~/.local/bin"

@@ -1,9 +1,11 @@
 package manage
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -209,5 +211,73 @@ func TestCreateAndAdd(t *testing.T) {
 	}
 	if err := s.CheckNewName("lab"); err == nil {
 		t.Error("existing name accepted")
+	}
+}
+
+// Import works on the list as it is on disk and adds only what was asked for.
+func TestImportNames(t *testing.T) {
+	h := testutil.NewHome(t)
+	for _, n := range []string{"a", "b", "c"} {
+		h.Write(t, ".kube/config."+n, testutil.KubeConfig("https://"+n+".example.com"))
+	}
+	p, err := paths.FromEnv(h.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Store{Paths: p}
+	if err := s.Add(config.Cluster{Name: "a", Type: config.TypeKubernetes, Color: "red"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Import([]string{"a", "b"})
+	if err != nil || len(res.Added) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	cfg, _ := s.Load()
+	if a, _ := cfg.Find("a"); len(cfg.Clusters) != 2 || a.Color != "red" {
+		t.Errorf("%+v", cfg.Clusters)
+	}
+	if res, err := s.Import(nil); err != nil || len(res.Added) != 1 || res.Added[0].Name != "c" {
+		t.Errorf("all: %+v %v", res, err)
+	}
+	before := h.Read(t, ".config/kubewarp/config.yaml") + "# note\n"
+	h.Write(t, ".config/kubewarp/config.yaml", before)
+	if _, err := s.Import(nil); err != nil || h.Read(t, ".config/kubewarp/config.yaml") != before {
+		t.Errorf("nothing to import, but written: %v", err)
+	}
+}
+
+// Several kubewarp processes change the list at once: no change is lost. Every Store
+// opens the lock file itself, as separate processes do.
+func TestParallelChanges(t *testing.T) {
+	h := testutil.NewHome(t)
+	p, err := paths.FromEnv(h.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 12
+	for i := range n {
+		h.Write(t, fmt.Sprintf(".kube/config.c%d", i), testutil.KubeConfig("https://a.example.com"))
+	}
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			name, s := fmt.Sprintf("c%d", i), Store{Paths: p}
+			if _, err := s.Import([]string{name}); err != nil {
+				t.Error(err)
+			}
+			if err := s.SetColor(name, "red"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	cfg, err := Store{Paths: p}.Load()
+	if err != nil || len(cfg.Clusters) != n {
+		t.Fatalf("%d clusters, want %d: %v", len(cfg.Clusters), n, err)
+	}
+	for _, c := range cfg.Clusters {
+		if c.Color != "red" {
+			t.Errorf("%s: colour lost", c.Name)
+		}
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,8 +14,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nfp007/kubewarp/internal/config"
-	"github.com/nfp007/kubewarp/internal/keymap"
-	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/paths"
 	"github.com/nfp007/kubewarp/internal/profile"
 	"github.com/nfp007/kubewarp/internal/setup"
@@ -66,7 +63,7 @@ picks another one):
 
   fish  ~/.config/fish/conf.d/kubewarp.fish   (a file of its own)
   zsh   ~/.zshrc                               (a block between kubewarp markers)
-  bash  ~/.bashrc (~/.bash_profile on macOS)   (a block between kubewarp markers)
+  bash  ~/.bashrc (your login profile on macOS)   (a block between kubewarp markers)
 
 Setup goes through six steps and shows for each what it checked and what it does: shell,
 PATH, prompt, startup file, clusters, and the programs your clusters need. It asks at most
@@ -392,161 +389,4 @@ func needsSetup(env Env) bool {
 		}
 	}
 	return len(targets) > 0
-}
-
-func promptCmd(env Env) *cobra.Command {
-	var sh, style string
-	var context, fields bool
-	c := &cobra.Command{
-		Use:   "prompt",
-		Short: "Print the prompt segment of the selected cluster (nothing and exit 1 if none)",
-		Long: `Print the selected cluster for a shell prompt, in its colour:
-
-  kubewarp prompt                 ⎈ prod
-  kubewarp prompt --context       ⎈ <current-context> [prod]
-  kubewarp prompt --style arrow   a block in the colour with a Powerline arrow
-  kubewarp prompt --fields        name, colour, context and colour as hex on separate
-                                  lines, no escapes (for themes that draw segments)
-
---shell bash|zsh wraps the colour codes so the shell measures the prompt correctly.
-The arrow needs a Powerline or Nerd font in the terminal.`,
-		Args: cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			if style != shell.PromptPlain && style != shell.PromptArrow {
-				return usagef("invalid style %q (plain or arrow)", style)
-			}
-			p, cfg, err := load(env)
-			if err != nil {
-				return exitError{ExitError}
-			}
-			name := current(env, p, cfg)
-			if name == "" {
-				return exitError{ExitError}
-			}
-			cl, _ := cfg.Find(name)
-			ctx := ""
-			if context || fields {
-				if info, err := kubeconfig.Read(p.KubeConfig(name)); err == nil {
-					ctx = info.Context
-				}
-			}
-			var out string
-			switch {
-			case fields:
-				out = name + "\n" + cl.ColorOf() + "\n" + ctx + "\n" + shell.Hex(cl.ColorOf()) + "\n"
-			case context && ctx != "":
-				out = shell.Segment(sh, style, cl.ColorOf(), "⎈ "+ctx+" ["+name+"]")
-			default:
-				out = shell.Segment(sh, style, cl.ColorOf(), "⎈ "+name)
-			}
-			_, err = io.WriteString(env.Stdout, out)
-			return err
-		},
-	}
-	c.Flags().StringVar(&sh, "shell", "", "shell whose prompt escapes to use (bash, zsh; fish needs none)")
-	c.Flags().BoolVar(&context, "context", false, "include the kubeconfig's current context")
-	c.Flags().BoolVar(&fields, "fields", false, "print name, colour, context and hex colour as plain lines")
-	c.Flags().StringVar(&style, "style", shell.PromptPlain, "plain or arrow")
-	return c
-}
-
-func configCmd(env Env) *cobra.Command {
-	c := &cobra.Command{Use: "config", Short: "Inspect the configuration"}
-	c.AddCommand(&cobra.Command{
-		Use:   "check",
-		Short: "Validate config.yaml strictly: unknown keys, values, kubeconfig files, keys",
-		Args:  cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			p, err := paths.FromEnv(env.Getenv)
-			if err != nil {
-				return err
-			}
-			problems := configProblems(p)
-			for _, e := range problems {
-				fmt.Fprintln(env.Stdout, "✗", e)
-			}
-			if len(problems) > 0 {
-				return exitError{ExitError}
-			}
-			fmt.Fprintf(env.Stdout, "✓ %s\n", p.ConfigFile())
-			return nil
-		},
-	})
-	return c
-}
-
-// configProblems validates the config file strictly and checks what it refers to.
-func configProblems(p paths.Paths) []error {
-	cfg, err := config.Strict(p.ConfigFile())
-	if err != nil {
-		return []error{err}
-	}
-	var out []error
-	for _, cl := range cfg.Clusters {
-		if _, err := kubeconfig.Read(p.KubeConfig(cl.Name)); err != nil {
-			out = append(out, fmt.Errorf("cluster %q: %w", cl.Name, err))
-		}
-	}
-	for menu, overrides := range cfg.Keys {
-		if _, ok := keymap.Defaults[menu]; !ok {
-			out = append(out, fmt.Errorf("keys: unknown menu %q", menu))
-			continue
-		}
-		_, errs := keymap.Build(menu, overrides)
-		for _, e := range errs {
-			out = append(out, fmt.Errorf("keys.%s: %w", menu, e))
-		}
-	}
-	return out
-}
-
-// complete prints the candidates of the kw function's first or second argument, one per
-// line: "word\tdescription" (fish, bash) or "word:description" (zsh).
-func complete(env Env, args []string) error {
-	pos, zsh := "1", false
-	for _, a := range args {
-		if a == "--zsh" {
-			zsh = true
-		} else {
-			pos = a
-		}
-	}
-	p, cfg, err := load(env)
-	if err != nil {
-		return err
-	}
-	var lines [][2]string
-	for _, cl := range cfg.Clusters {
-		desc := cl.Type
-		if info, err := kubeconfig.Read(p.KubeConfig(cl.Name)); err == nil && info.Server != "" {
-			desc = info.Server
-		}
-		lines = append(lines, [2]string{cl.Name, desc})
-	}
-	if pos == "1" {
-		lines = append(lines, [2]string{"none", "select no cluster"})
-		lines = append(lines, ksSubcommandHelp...)
-	}
-	sep := "\t"
-	if zsh {
-		sep = ":"
-	}
-	var b strings.Builder
-	for _, l := range lines {
-		b.WriteString(l[0] + sep + l[1] + "\n")
-	}
-	_, err = io.WriteString(env.Stdout, b.String())
-	return err
-}
-
-var ksSubcommandHelp = [][2]string{
-	{"login", "check the selected cluster, log in if needed"},
-	{"check", "check all clusters now"},
-	{"list", "clusters with cached status"},
-	{"import", "add new kubeconfig files or a shared cluster list"},
-	{"doctor", "check the setup"},
-	{"manage", "add, rename, recolour, reorder, delete clusters"},
-	{"new", "create a cluster"},
-	{"update", "update kubewarp"},
-	{"uninstall", "remove kubewarp"},
 }

@@ -72,12 +72,11 @@ func TestDiscover(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "config.dev"), filepath.Join(dir, "config.link")); err != nil {
 		t.Fatal(err)
 	}
-	valid := func(s string) bool { return s != "bad name" }
-	got, err := Discover(dir, valid)
+	got, err := Discover(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"dev", "link", "prod"}; !slices.Equal(got, want) {
+	if want := []string{"bad name", "dev", "link", "prod"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
@@ -292,5 +291,41 @@ func TestSetInsecure(t *testing.T) {
 	}
 	if err := SetInsecure(path, true); err == nil {
 		t.Error("insecure set over a CA file")
+	}
+}
+
+// Edits wait for the lock file of oc and kubectl, and remove only their own.
+func TestEditLock(t *testing.T) {
+	old := lockWait
+	t.Cleanup(func() { lockWait = old })
+	lockWait = 150 * time.Millisecond
+	path := filepath.Join(t.TempDir(), "config.dev")
+	if err := os.WriteFile(path, ForServer("dev", "https://a.example.com"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := func() string { i, _ := Read(path); return i.Server }
+	if err := os.WriteFile(path+".lock", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetServer(path, "https://b.example.com"); err == nil || !strings.Contains(err.Error(), "config.dev.lock") || server() != "https://a.example.com" {
+		t.Errorf("locked: %v %s", err, server())
+	}
+	if _, err := os.Stat(path + ".lock"); err != nil {
+		t.Error("the other program's lock was removed")
+	}
+	lockWait = 5 * time.Second
+	time.AfterFunc(100*time.Millisecond, func() { // the other program writes a token and ends
+		data, _ := os.ReadFile(path)
+		_ = os.WriteFile(path, []byte(strings.Replace(string(data), "user: {}", "user: {token: new}", 1)), 0o600)
+		_ = os.Remove(path + ".lock")
+	})
+	if err := SetServer(path, "https://b.example.com"); err != nil || server() != "https://b.example.com" {
+		t.Errorf("released: %v %s", err, server())
+	}
+	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "token: new") {
+		t.Errorf("the token written meanwhile is lost:\n%s", data)
+	}
+	if _, err := os.Stat(path + ".lock"); err == nil {
+		t.Error("lock left behind")
 	}
 }

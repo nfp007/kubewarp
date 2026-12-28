@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,12 +15,14 @@ import (
 	"github.com/nfp007/kubewarp/internal/paths"
 	"github.com/nfp007/kubewarp/internal/status"
 	"github.com/nfp007/kubewarp/internal/testutil"
+	"github.com/nfp007/kubewarp/internal/tools"
 )
 
 type fixture struct {
-	chk    *Checker
-	state  string
-	online bool
+	onOnline func() // called by the network probe of a failed check
+	chk      *Checker
+	state    string
+	online   bool
 }
 
 func newFixture(t *testing.T, tools ...string) *fixture {
@@ -35,8 +38,13 @@ func newFixture(t *testing.T, tools ...string) *fixture {
 	}
 	f := &fixture{state: state, online: true}
 	diag := &diagnose.Diagnoser{
-		ProbeURL:   "https://probe.example",
-		Online:     func(context.Context) bool { return f.online },
+		ProbeURL: "https://probe.example",
+		Online: func(context.Context) bool {
+			if f.onOnline != nil {
+				f.onOnline()
+			}
+			return f.online
+		},
 		LookupHost: func(context.Context, string) ([]string, error) { return nil, nil },
 	}
 	f.chk = New(p, []string{"PATH=" + bin, "FAKE_DIR=" + state, "KUBECONFIG=/elsewhere"}, diag)
@@ -145,13 +153,11 @@ func TestLogin(t *testing.T) {
 		t.Errorf("login refused: %+v", out)
 	}
 
+	// The probe address is blocked, but the cluster answered: the login runs.
 	f.online = false
-	if out, _ := f.chk.Login(ctx, prod, quiet); out.Code != CodeUnreachable || !strings.Contains(out.Message, "network down") {
-		t.Errorf("offline: %+v", out)
-	}
-	calls, _ := os.ReadFile(filepath.Join(f.state, "calls"))
-	if strings.Count(string(calls), "login -w") != 1 {
-		t.Errorf("oc login must not run while offline:\n%s", calls)
+	testutil.AllowLogin(t, f.state, "prod")
+	if out, _ := f.chk.Login(ctx, prod, quiet); out.Code != CodeOK || out.Entry.State != status.Valid {
+		t.Errorf("blocked probe address: %+v", out)
 	}
 
 	f = newFixture(t, "oc", "kubectl")
@@ -196,5 +202,37 @@ func TestEnvReplacesKubeconfig(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("%d KUBECONFIG entries", n)
+	}
+}
+
+// A login program that leaves a process holding its output (a browser) has still
+// succeeded, and nobody waits for that process.
+func TestLoginLeavesProcess(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	leave := func(f *fixture, name string) {
+		bin, _ := tools.LookPath(name, f.chk.pathEnv())
+		data, err := os.ReadFile(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := strings.Replace(string(data), "#!/bin/sh\n", "#!/bin/sh\n/bin/sleep 20 &\n", 1)
+		if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newFixture(t, "oc")
+	leave(f, "oc")
+	testutil.SetState(t, f.state, "prod", "expired")
+	testutil.AllowLogin(t, f.state, "prod")
+	start := time.Now()
+	if out, err := f.chk.Login(ctx, prod, IO{Stdout: io.Discard, Stderr: io.Discard}); err != nil || out.Code != CodeOK || out.Entry.State != status.Valid {
+		t.Errorf("oc: %+v %v", out, err)
+	}
+	if d := time.Since(start); d > 12*time.Second {
+		t.Errorf("waited %v for the process left behind", d)
+	}
+	if err := run(exec.Command("/bin/sh", "-c", "/bin/sleep 20 & exit 3")); err == nil {
+		t.Error("a failure must stay one")
 	}
 }

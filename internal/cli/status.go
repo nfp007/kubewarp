@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nfp007/kubewarp/internal/check"
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/menu"
 	"github.com/nfp007/kubewarp/internal/paths"
@@ -43,7 +44,7 @@ func checkCmd(env Env) *cobra.Command {
 				for _, n := range args {
 					cl, ok := cfg.Find(n)
 					if !ok {
-						return fmt.Errorf("unknown cluster %q", n)
+						return usagef("unknown cluster %q", n)
 					}
 					targets = append(targets, cl)
 				}
@@ -85,9 +86,14 @@ func loginCmd(env Env) *cobra.Command {
 	var timeout time.Duration
 	c := &cobra.Command{
 		Use:   "login [name]",
-		Short: "Check a cluster (default: the selected one) and log in to OpenShift if the session expired",
-		Long: `Check a cluster and, if its OpenShift session expired, run the browser login
-(oc login -w) and check again.
+		Short: "Check a cluster (default: the selected one) and log in if the session expired",
+		Long: `Check a cluster and, if its session expired, run the login and check again:
+
+  OpenShift          the browser login, oc login -w
+  AWS, Google, Azure the login of the provider's program (aws, gcloud, az, azd, kubelogin)
+  OIDC               kubectl oidc-login
+
+For other Kubernetes clusters it only checks: their login is in the kubeconfig.
 
 Exit codes: 0 ok, 1 authentication failed, 2 cluster unreachable, 3 usage.`,
 		Args: cobra.MaximumNArgs(1),
@@ -132,6 +138,10 @@ Exit codes: 0 ok, 1 authentication failed, 2 cluster unreachable, 3 usage.`,
 // exit code.
 func runLogin(ctx context.Context, env Env, p paths.Paths, cfg *config.Config, cl config.Cluster) int {
 	chk := newChecker(env, p, cfg)
+	cl, ok := allowProgram(env, p, chk, cl)
+	if !ok {
+		return check.CodeAuth
+	}
 	out, err := chk.Login(ctx, cl, check.IO{Stdin: env.Stdin, Stdout: env.Stderr, Stderr: env.Stderr})
 	if t, ok := check.IsMissingTool(err); ok {
 		printHints(env, []string{t})
@@ -164,9 +174,14 @@ func printOutcome(env Env, cl config.Cluster, out check.Outcome) {
 	name := menu.ColorStyle(cl.ColorOf()).Render(cl.Name)
 	mark := menu.StateStyle(out.Entry.State).Render("✓")
 	if out.Code != check.CodeOK {
-		mark = menu.StateStyle(out.Entry.State).Render("✗ " + out.Entry.State)
+		switch out.Entry.State {
+		case status.Valid, status.Reachable, status.Trusted, status.Insecure:
+			mark = "✗" // the cluster is fine, the login is not
+		default:
+			mark = menu.StateStyle(out.Entry.State).Render("✗ " + out.Entry.State)
+		}
 	}
-	_, _ = lipgloss.Fprintf(env.Stderr, "%s %s: %s\n", mark, name, out.Message)
+	_, _ = lipgloss.Fprintf(env.Stderr, "%s %s: %s\n", mark, name, clean.Line(out.Message))
 }
 
 func showNodes(env Env, p paths.Paths, cl config.Cluster) {
@@ -179,7 +194,8 @@ func showNodes(env Env, p paths.Paths, cl config.Cluster) {
 	}
 	cmd := exec.Command(bin, "get", "nodes", "--request-timeout=5s")                 //nolint:gosec // kubectl/oc from PATH
 	cmd.Env = append(slices.Clone(env.Environ), "KUBECONFIG="+p.KubeConfig(cl.Name)) // last value wins
-	cmd.Stdout, cmd.Stderr = env.Stderr, env.Stderr
+	out := &clean.Writer{W: env.Stderr}
+	cmd.Stdout, cmd.Stderr = out, out // one writer: os/exec then uses one goroutine
 	_ = cmd.Run()
 }
 
@@ -199,7 +215,7 @@ func doctorCmd(env Env) *cobra.Command {
 			cfg, exists, err := config.Load(p.ConfigFile())
 			switch {
 			case err != nil:
-				fmt.Fprintf(w, "✗ config   %v\n", err)
+				fmt.Fprintf(w, "✗ config   %s\n", clean.Text(err.Error()))
 				return exitError{ExitError}
 			case !exists || len(cfg.Clusters) == 0:
 				fmt.Fprintf(w, "✗ config   no clusters in %s: run kubewarp import\n", p.ConfigFile())
@@ -207,7 +223,7 @@ func doctorCmd(env Env) *cobra.Command {
 			default:
 				fmt.Fprintf(w, "✓ config   %s (%d clusters)\n", p.ConfigFile(), len(cfg.Clusters))
 				for _, e := range configProblems(p) {
-					fmt.Fprintf(w, "✗ config   %v\n", e)
+					fmt.Fprintf(w, "✗ config   %s\n", clean.Text(e.Error()))
 					fail = true
 				}
 			}

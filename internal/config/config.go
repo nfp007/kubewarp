@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 
 	"go.yaml.in/yaml/v4"
 
@@ -38,6 +39,20 @@ var nameRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 // ValidName reports whether name can be used as a cluster name (and file suffix).
 func ValidName(name string) bool { return nameRE.MatchString(name) && name != "." && name != ".." }
 
+// CheckNewName reports why name cannot be given to a new cluster. It is stricter than
+// ValidName, which also accepts what existing lists may have.
+func CheckNewName(name string) error {
+	switch {
+	case !ValidName(name):
+		return fmt.Errorf("invalid name %q (allowed: A-Z a-z 0-9 . _ -)", name)
+	case strings.HasPrefix(name, "-"):
+		return fmt.Errorf("invalid name %q (it starts with -, like an option)", name)
+	case name == "lock" || strings.HasSuffix(name, ".lock"):
+		return fmt.Errorf("invalid name %q (oc and kubectl use config.%s as a lock file)", name, name)
+	}
+	return nil
+}
+
 // Cluster is one entry of the cluster list. Its kubeconfig is <kube dir>/config.<Name>.
 type Cluster struct {
 	Name  string `yaml:"name"`
@@ -50,6 +65,9 @@ type Cluster struct {
 	// Insecure: kubewarp switched certificate checks off in the kubeconfig
 	// (insecure-skip-tls-verify) because the user asked for it.
 	Insecure bool `yaml:"insecure,omitempty"`
+	// Program identifies the login program of the kubeconfig that the user allowed
+	// (kubeconfig.Info.ProgramID). Only programs kubewarp does not know need it.
+	Program string `yaml:"program,omitempty"`
 }
 
 // Fingerprints is a list of certificate fingerprints. A single value (the form of
@@ -133,7 +151,9 @@ func Strict(path string) (*Config, error) {
 	return cfg, nil
 }
 
-// Save validates and writes the config atomically with mode 0600.
+// Save validates and writes the config atomically. In an existing file it changes only
+// what differs, so comments and keys this version does not know stay; a symlink and the
+// file's mode stay too. A new file gets mode 0600.
 func (c *Config) Save(path string) error {
 	c.Version = CurrentVersion
 	if err := c.Validate(); err != nil {
@@ -143,8 +163,17 @@ func (c *Config) Save(path string) error {
 	if err != nil {
 		return err
 	}
+	path, mode := fsutil.Target(path), fs.FileMode(0o600)
+	if st, err := os.Stat(path); err == nil {
+		mode = st.Mode().Perm()
+	}
+	if old, err := os.ReadFile(path); err == nil { //nolint:gosec // kubewarp's own config
+		if merged, ok := merge(old, data); ok {
+			return fsutil.WriteAtomic(path, merged, mode)
+		}
+	}
 	header := []byte("# kubewarp configuration — https://github.com/nfp007/kubewarp\n")
-	return fsutil.WriteAtomic(path, append(header, data...), 0o600)
+	return fsutil.WriteAtomic(path, append(header, data...), mode)
 }
 
 // Validate checks the schema version and every cluster entry.

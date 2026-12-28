@@ -1,0 +1,29 @@
+name: Bug report
+description: Something does not work as described
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public: replace cluster names, addresses and paths you do not want to share, and never paste tokens or kubeconfigs.
+        For a security problem use [a private report](https://github.com/nfp007/kubewarp/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what did you expect?
+      description: With the command you ran and its output.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `kubewarp doctor`
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: OS, shell and terminal
+      placeholder: macOS 26, zsh, iTerm2
+    validations:
+      required: true

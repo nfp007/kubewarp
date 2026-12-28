@@ -3,6 +3,7 @@ package importer
 import (
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/nfp007/kubewarp/internal/config"
@@ -21,7 +22,7 @@ func TestImport(t *testing.T) {
 
 	cfg := config.New()
 	cfg.Clusters = []config.Cluster{{Name: "old", Type: config.TypeKubernetes}}
-	res, err := Import(cfg, filepath.Join(h.Dir, ".kube"))
+	res, err := Import(cfg, filepath.Join(h.Dir, ".kube"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,8 +49,39 @@ func TestImport(t *testing.T) {
 	}
 
 	// A second run adds nothing.
-	res, err = Import(cfg, filepath.Join(h.Dir, ".kube"))
+	res, err = Import(cfg, filepath.Join(h.Dir, ".kube"), nil)
 	if err != nil || len(res.Added) != 0 {
 		t.Errorf("second import: %+v %v", res, err)
+	}
+}
+
+// Files that are no clusters are left out, with the reason.
+func TestImportSkips(t *testing.T) {
+	h := testutil.NewHome(t)
+	ok := testutil.KubeConfig("https://k8s.example.com")
+	for name, data := range map[string]string{
+		"prod": ok, "old-dc": ok, "bak": ok, "prod.old": ok, "lock": "", "prod.lock": "", "-x": ok, "prod~": ok, "list": ok, "junk": "no kubeconfig",
+	} {
+		h.Write(t, ".kube/config."+name, data)
+	}
+	cfg := config.New()
+	cfg.Clusters = []config.Cluster{{Name: "prod.old", Type: config.TypeKubernetes}} // listed: stays
+	res, err := Import(cfg, filepath.Join(h.Dir, ".kube"), []string{"list"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Added) != 2 || res.Added[0].Name != "old-dc" || res.Added[1].Name != "prod" || len(cfg.Clusters) != 3 || len(res.Missing) != 0 {
+		t.Errorf("added %+v, missing %v", res.Added, res.Missing)
+	}
+	want := map[string]string{"bak": "backup", "lock": "lock file", "prod.lock": "lock file", "-x": "option", "prod~": "invalid name", "list": "reserved", "junk": ""}
+	for _, f := range res.Skipped {
+		w, ok := want[f.Name]
+		if !ok || f.Reason() == "" || !strings.Contains(f.Reason(), w) {
+			t.Errorf("%s: %q, want %q", f.Name, f.Reason(), w)
+		}
+		delete(want, f.Name)
+	}
+	if len(want) != 0 {
+		t.Errorf("not reported: %v", want)
 	}
 }

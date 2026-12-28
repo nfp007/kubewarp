@@ -19,6 +19,7 @@ import (
 
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/flock"
+	"github.com/nfp007/kubewarp/internal/importer"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/paths"
 	"github.com/nfp007/kubewarp/internal/status"
@@ -37,6 +38,9 @@ func (s Store) Load() (*config.Config, error) {
 	return cfg, err
 }
 
+// errUnchanged ends an update without writing the config.
+var errUnchanged = errors.New("unchanged")
+
 // update applies fn to the config under the config lock and saves it.
 func (s Store) update(fn func(cfg *config.Config) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -54,6 +58,9 @@ func (s Store) update(fn func(cfg *config.Config) error) error {
 		return err
 	}
 	if err := fn(cfg); err != nil {
+		if errors.Is(err, errUnchanged) {
+			return nil
+		}
 		return err
 	}
 	return cfg.Save(s.Paths.ConfigFile())
@@ -75,10 +82,10 @@ func exists(path string) bool {
 
 // CheckNewName reports why name cannot be used for a new or renamed cluster.
 func (s Store) CheckNewName(name string) error {
-	switch {
-	case !config.ValidName(name):
-		return fmt.Errorf("invalid name %q (allowed: A-Z a-z 0-9 . _ -)", name)
-	case slices.Contains(s.Reserved, name):
+	if err := config.CheckNewName(name); err != nil {
+		return err
+	}
+	if slices.Contains(s.Reserved, name) {
 		return fmt.Errorf("%q is reserved for a command", name)
 	}
 	cfg, err := s.Load()
@@ -101,6 +108,17 @@ func (s Store) SetCertState(name string, trusted []string, insecure bool) error 
 		i, err := index(cfg, name)
 		if err == nil {
 			cfg.Clusters[i].Trusted, cfg.Clusters[i].Insecure = trusted, insecure
+		}
+		return err
+	})
+}
+
+// AllowProgram records the login program (its ProgramID) the user allowed for name.
+func (s Store) AllowProgram(name, id string) error {
+	return s.update(func(cfg *config.Config) error {
+		i, err := index(cfg, name)
+		if err == nil {
+			cfg.Clusters[i].Program = id
 		}
 		return err
 	})
@@ -148,11 +166,6 @@ func (s Store) Move(name string, delta int) error {
 		cfg.Clusters[i], cfg.Clusters[j] = cfg.Clusters[j], cfg.Clusters[i]
 		return nil
 	})
-}
-
-// SetServer changes the API server URL in the cluster's kubeconfig.
-func (s Store) SetServer(name, server string) error {
-	return kubeconfig.SetServer(s.Paths.KubeConfig(name), server)
 }
 
 // Rename renames the cluster: its kubeconfig file (a symlink is renamed, not its
@@ -258,6 +271,29 @@ func (s Store) Add(cl config.Cluster) error {
 	})
 }
 
+// Import adds the kubeconfigs in the kube dir that are not in the list: those in names, or
+// all if names is nil. The list is read under the lock, so changes made since the caller
+// last looked are kept.
+func (s Store) Import(names []string) (importer.Result, error) {
+	var res importer.Result
+	err := s.update(func(cfg *config.Config) error {
+		had := slices.Clone(cfg.Clusters)
+		var err error
+		if res, err = importer.Import(cfg, s.Paths.KubeDir, s.Reserved); err != nil {
+			return err
+		}
+		if names != nil {
+			res.Added = slices.DeleteFunc(res.Added, func(c config.Cluster) bool { return !slices.Contains(names, c.Name) })
+			cfg.Clusters = slices.Concat(had, res.Added)
+		}
+		if len(res.Added) == 0 {
+			return errUnchanged
+		}
+		return nil
+	})
+	return res, err
+}
+
 // AddServer adds a cluster known only by its API server: it writes a kubeconfig without
 // credentials (never over an existing file) and adds cl to the list.
 func (s Store) AddServer(cl config.Cluster, server string) error {
@@ -268,9 +304,24 @@ func (s Store) AddServer(cl config.Cluster, server string) error {
 		return err
 	}
 	if err := s.Add(cl); err != nil {
-		return errors.Join(err, os.Remove(s.Paths.KubeConfig(cl.Name)))
+		return errors.Join(err, s.DiscardFile(cl.Name))
 	}
 	return nil
+}
+
+// DiscardFile removes the kubeconfig that CreateFile made for name when the cluster could
+// not be added after all. It stays if the list has the cluster by now: another process
+// (an import) found the file and added it.
+func (s Store) DiscardFile(name string) error {
+	return s.update(func(cfg *config.Config) error {
+		if _, err := index(cfg, name); err == nil {
+			return errUnchanged
+		}
+		if err := os.Remove(s.Paths.KubeConfig(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return errUnchanged
+	})
 }
 
 // Template is the kubeconfig written for a new Kubernetes cluster that the user fills in.

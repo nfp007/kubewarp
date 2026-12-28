@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/status"
 	"github.com/nfp007/kubewarp/internal/testutil"
+	"github.com/nfp007/kubewarp/internal/tlscert"
 )
 
 // pointTo makes the kubeconfig of name use srv as its server.
@@ -277,3 +279,74 @@ func TestCheckTrustedAndInsecure(t *testing.T) {
 }
 
 func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+
+// A certificate that replaces an accepted one is announced as changed.
+func TestCertificateChanged(t *testing.T) {
+	a, b, c := strings.Repeat("aa", 32), strings.Repeat("bb", 32), strings.Repeat("cc", 32)
+	chain := []*x509.Certificate{{}}
+	for name, tt := range map[string]struct {
+		trusted []string
+		peers   []Peer
+		want    []string
+	}{
+		"first contact":  {nil, []Peer{{Chain: chain, Fingerprint: a}}, nil},
+		"changed":        {[]string{a}, []Peer{{Chain: chain, Fingerprint: b}}, []string{a}},
+		"one of two":     {[]string{a, b}, []Peer{{Chain: chain, Fingerprint: c}, {Chain: chain, Fingerprint: b, OK: true}}, []string{a}},
+		"new server":     {[]string{a}, []Peer{{Chain: chain, Fingerprint: a, OK: true}, {Chain: chain, Fingerprint: b}}, nil},
+		"trusted now":    {[]string{a}, []Peer{{Chain: chain, Fingerprint: b, OK: true}}, nil},
+		"cannot be read": {[]string{a}, []Peer{{}}, nil},
+	} {
+		if got := replaced(tt.trusted, tt.peers); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %v, want %v", name, got, tt.want)
+		}
+	}
+	d := strings.Join(Cert{Replaced: []string{a}, Peers: []Peer{{Role: "API server", Chain: chain, Fingerprint: b}}}.Describe(), "\n")
+	if !strings.Contains(d, "not the certificate you accepted") || !strings.Contains(d, "before  AA:AA") || !strings.Contains(d, "sha256  BB:BB") {
+		t.Errorf("describe:\n%s", d)
+	}
+}
+
+// Names in a certificate are the maker's choice: they cannot add lines to the dialog.
+func TestDescribeForgedIssuer(t *testing.T) {
+	leaf := &x509.Certificate{}
+	leaf.Issuer.CommonName = "x\n  sha256  00:11\nverified by your administrator\x1b[2J" + strings.Repeat("y", 500)
+	lines := Cert{Peers: []Peer{{Role: "API server", URL: "https://a", Chain: []*x509.Certificate{leaf}, Fingerprint: strings.Repeat("aa", 32)}}}.Describe()
+	if len(lines) != 5 || !strings.HasPrefix(lines[2], "  sha256  AA:") || strings.ContainsAny(strings.Join(lines, ""), "\n\x1b") || len(lines[4]) > 120 {
+		t.Errorf("%d lines:\n%q", len(lines), lines)
+	}
+	leaf.Issuer.CommonName = "kube-apiserver-lb-signer"
+	d := strings.Join(Cert{Peers: []Peer{{Chain: []*x509.Certificate{leaf}, Fingerprint: strings.Repeat("aa", 32)}}}.Describe(), " ")
+	if !strings.Contains(d, "anyone can use that name") {
+		t.Errorf("signer note: %s", d)
+	}
+}
+
+// A relative CA file is looked for next to the kubeconfig, wherever kubewarp runs.
+func TestRelativeCAFile(t *testing.T) {
+	f := newFixture(t, "oc")
+	ctx := context.Background()
+	oauth := testutil.TLSServer(t)
+	defer oauth.Close()
+	api := testutil.OpenShiftAPI(t, oauth)
+	defer api.Close()
+	f.chk.SystemRoots = x509.NewCertPool()
+	file := f.chk.Paths.KubeConfig("prod")
+	conf := strings.Replace(testutil.KubeConfig(api.URL), "    server:", "    certificate-authority: certs/ca.pem\n    server:", 1)
+	if err := os.WriteFile(file, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Not there: oc has to say so; it is not an untrusted server.
+	if p, ok := f.chk.untrustedPeer(ctx, prod); ok {
+		t.Errorf("missing CA file: %+v", p)
+	}
+	ca := filepath.Join(filepath.Dir(file), "certs", "ca.pem")
+	if err := os.Mkdir(filepath.Dir(ca), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ca, append(tlscert.PEM(api.Certificate()), tlscert.PEM(oauth.Certificate())...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.chk.Certificate(ctx, prod); c.unchecked || len(c.Peers) != 2 || !c.Peers[0].OK || !c.Peers[1].OK {
+		t.Errorf("not trusted: %+v", c)
+	}
+}

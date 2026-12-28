@@ -26,3 +26,17 @@ func TestLock(t *testing.T) {
 	}
 	unlock2()
 }
+
+func TestLockWaited(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "l")
+	unlock, waited, err := LockWaited(context.Background(), path)
+	if err != nil || waited {
+		t.Fatal(waited, err)
+	}
+	time.AfterFunc(20*time.Millisecond, unlock)
+	unlock2, waited, err := LockWaited(context.Background(), path)
+	if err != nil || !waited {
+		t.Fatalf("a short wait is not reported: %v %v", waited, err)
+	}
+	unlock2()
+}

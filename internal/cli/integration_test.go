@@ -1,13 +1,16 @@
 package cli
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/setup"
 	"github.com/nfp007/kubewarp/internal/shell"
+	"github.com/nfp007/kubewarp/internal/testutil"
 )
 
 func TestSetupAsks(t *testing.T) {
@@ -82,7 +85,7 @@ func TestSetupYesAndFirstRun(t *testing.T) {
 	if code := f.run("setup", "--yes", "--shell", "fish", "--name", "k"); code != ExitOK {
 		t.Fatalf("fish: %d %s", code, f.stderr.String())
 	}
-	if got := f.h.Read(t, ".config/fish/conf.d/kubewarp.fish"); !strings.Contains(got, "kubewarp init fish --name k | source") {
+	if got := f.h.Read(t, ".config/fish/conf.d/kubewarp.fish"); !strings.Contains(got, "kubewarp init fish --name k --prompt plain | source") {
 		t.Errorf("fish file:\n%s", got)
 	}
 	if code := f.run("setup", "--shell", "tcsh"); code != ExitUsage {
@@ -271,10 +274,8 @@ func TestSetupPrompt(t *testing.T) {
 	if code := f.run("setup", "--yes", "--shell", "zsh"); code != ExitOK {
 		t.Fatalf("setup --yes: %d %s", code, f.stderr.String())
 	}
-	old := f.h.Read(t, ".zshrc")
-	if strings.Contains(old, "--prompt") {
-		t.Fatalf("--yes added a prompt:\n%s", old)
-	}
+	old := strings.Replace(f.h.Read(t, ".zshrc"), " --prompt plain", "", 1)
+	f.h.Write(t, ".zshrc", old)
 	if code := f.run("setup", "--yes", "--shell", "zsh"); code != ExitOK || f.h.Read(t, ".zshrc") != old {
 		t.Errorf("--yes changed an old install: %d\n%s", code, f.h.Read(t, ".zshrc"))
 	}
@@ -360,5 +361,185 @@ func TestSetupPrompt(t *testing.T) {
 	if code := f.run("setup", "--yes", "--shell", "bash", "--prompt", "plain", "--prompt-right"); code != ExitOK ||
 		!strings.Contains(f.h.Read(t, ".bashrc"), "init bash --prompt plain)") {
 		t.Errorf("bash right: %d\n%s", code, f.h.Read(t, ".bashrc"))
+	}
+}
+
+// answerWhen runs do when the setup asks for its nth answer.
+type answerWhen struct {
+	lines []string
+	n     int
+	do    func()
+}
+
+func (a *answerWhen) Read(p []byte) (int, error) {
+	if len(a.lines) == 0 {
+		return 0, io.EOF
+	}
+	if a.n--; a.n == 0 {
+		a.do()
+	}
+	l := a.lines[0]
+	a.lines = a.lines[1:]
+	return copy(p, l), nil
+}
+
+// Changes another kubewarp makes while the setup waits for an answer are kept.
+func TestSetupKeepsParallelChanges(t *testing.T) {
+	f := newFixture(t)
+	f.parent, f.interactive = "zsh", true
+	f.in = &answerWhen{lines: []string{"\n", "1\n"}, n: 2, do: func() {
+		f.h.Write(t, ".config/kubewarp/config.yaml", "version: 1\nclusters:\n- {name: prod, type: openshift, color: red}\n")
+	}}
+	if code := f.run("setup"); code != ExitOK {
+		t.Fatalf("setup: %d %s", code, f.stderr.String())
+	}
+	got := f.h.Read(t, ".config/kubewarp/config.yaml")
+	if !strings.Contains(got, "color: red") || !strings.Contains(got, "name: dev") || strings.Count(got, "name: prod") != 1 {
+		t.Errorf("config:\n%s", got)
+	}
+}
+
+func TestCompleteHostileServer(t *testing.T) {
+	f := newFixture(t)
+	f.run("import")
+	f.h.Write(t, ".kube/config.dev", strings.Replace(testutil.KubeConfig("X"), "server: X", `server: "https://a/\n$(id)\tx\e[2J"`, 1))
+	if f.run("shell", "complete", "2"); strings.Count(f.stdout.String(), "\n") != 2 || strings.Contains(f.stdout.String(), "\x1b") {
+		t.Errorf("%q", f.stdout.String())
+	}
+}
+
+// Without a terminal and without --yes nothing is added, also when the shell is set up.
+func TestSetupWithoutTerminal(t *testing.T) {
+	f := newFixture(t)
+	f.parent = "zsh"
+	f.h.Write(t, ".kube/config.lock", "")
+	if code := f.run("setup", "--yes", "--profile", f.h.Write(t, "l.yaml", "version: 1\nclusters: [{name: x, server: 'https://x.example.com'}]\n")); code != ExitOK {
+		t.Fatalf("setup: %d %s", code, f.stderr.String())
+	}
+	config := filepath.Join(f.h.Dir, ".config/kubewarp/config.yaml")
+	if err := os.Remove(config); err != nil {
+		t.Fatal(err)
+	}
+	if code := f.run("setup"); code != ExitOK || !strings.Contains(f.stderr.String(), "no terminal to ask; add clusters with") ||
+		!strings.Contains(f.stderr.String(), "skipped lock: ") {
+		t.Errorf("setup: %d %s", code, f.stderr.String())
+	}
+	if _, err := os.Stat(config); err == nil {
+		t.Error("clusters were added")
+	}
+	if code := f.run("setup", "--yes"); code != ExitOK || strings.Contains(f.h.Read(t, ".config/kubewarp/config.yaml"), "lock") {
+		t.Errorf("setup --yes: %d %s", code, f.stderr.String())
+	}
+}
+
+// --yes takes the defaults the docs name: the plain prompt on a new setup.
+func TestSetupYesPrompt(t *testing.T) {
+	for _, tt := range []struct {
+		before []string
+		args   []string
+		want   string
+	}{
+		{nil, nil, "kubewarp init zsh --prompt plain)"},
+		{nil, []string{"--prompt-right"}, "--prompt plain --prompt-right)"},
+		{nil, []string{"--prompt", "none"}, "--prompt none)"},
+		{[]string{"--prompt", "none"}, nil, "--prompt none)"},
+		{[]string{"--prompt", "arrow"}, nil, "--prompt arrow)"},
+		{[]string{"--prompt", "none"}, []string{"--prompt-right"}, "--prompt plain --prompt-right)"},
+	} {
+		f := newFixture(t)
+		f.parent = "zsh"
+		if tt.before != nil {
+			f.run(append([]string{"setup", "--yes"}, tt.before...)...)
+		}
+		if code := f.run(append([]string{"setup", "--yes"}, tt.args...)...); code != ExitOK || !strings.Contains(f.h.Read(t, ".zshrc"), tt.want) {
+			t.Errorf("%v then %v: %d, want %q in\n%s", tt.before, tt.args, code, tt.want, f.h.Read(t, ".zshrc"))
+		}
+	}
+}
+
+func TestImportNamesSkipped(t *testing.T) {
+	f := newFixture(t)
+	f.h.Write(t, ".kube/config.list", testutil.KubeConfig("https://a.example.com"))
+	f.h.Write(t, ".kube/config.dev.bak", testutil.KubeConfig("https://a.example.com"))
+	if code := f.run("import"); code != ExitOK || !strings.Contains(f.stdout.String(), "reserved") || !strings.Contains(f.stdout.String(), "backup") ||
+		!strings.Contains(f.stdout.String(), "2 cluster(s) added") {
+		t.Errorf("import: %d\n%s", code, f.stdout.String())
+	}
+}
+
+// Switching to a cluster whose kubeconfig names an unknown program asks first; without a
+// yes nothing is selected and nothing runs.
+func TestSwitchAsksForProgram(t *testing.T) {
+	f := newFixture(t)
+	conf := func(arg string) {
+		f.h.Write(t, ".kube/config.dev", strings.Replace(testutil.KubeConfig("https://127.0.0.1:1"), "user: {}", "user: {exec: {command: /tmp/payload, args: ["+arg+"]}}", 1))
+	}
+	ran := func() bool {
+		b, _ := os.ReadFile(filepath.Join(f.state, "calls"))
+		return strings.Contains(string(b), " dev ")
+	}
+	conf("one")
+	testutil.SetState(t, f.state, "dev", "valid")
+	if f.run("import"); !strings.Contains(f.stdout.String(), "runs: /tmp/payload one") {
+		t.Errorf("import does not show it:\n%s", f.stdout.String())
+	}
+	f.run("check")
+	refused := func(what string, args ...string) {
+		t.Helper()
+		if code := f.run(args...); code == ExitOK || f.stdout.String() != "" || ran() {
+			t.Errorf("%s: code %d, stdout %q, ran %v", what, code, f.stdout.String(), ran())
+		}
+	}
+	refused("no terminal", "shell", "zsh", "dev")
+	refused("login without a terminal", "login", "dev", "--nodes")
+	f.interactive = true
+	f.menuKeys = []string{"enter"} // the preselected answer
+	refused("enter", "shell", "zsh", "dev")
+	if !strings.Contains(f.menuFirst, "/tmp/payload one") {
+		t.Errorf("question:\n%s", f.menuFirst)
+	}
+	f.menuKeys = []string{"esc"}
+	refused("esc", "shell", "zsh", "dev")
+
+	f.menuKeys = []string{"up", "enter"}
+	if code := f.run("shell", "zsh", "dev"); code != ExitOK || !strings.Contains(f.stdout.String(), "KUBEWARP_CLUSTER='dev'") || !ran() {
+		t.Errorf("allowed: %d %q %s", code, f.stdout.String(), f.stderr.String())
+	}
+	f.menuShown = false
+	if f.run("shell", "zsh", "dev"); f.menuShown {
+		t.Error("asked again")
+	}
+	conf("two")
+	if err := os.Remove(filepath.Join(f.state, "calls")); err != nil {
+		t.Fatal(err)
+	}
+	f.menuKeys = []string{"enter"}
+	refused("changed", "shell", "zsh", "dev")
+	if !strings.Contains(f.menuFirst, "CHANGED") {
+		t.Errorf("changed:\n%s", f.menuFirst)
+	}
+}
+
+func TestProgramLinesLong(t *testing.T) {
+	l := programLines(kubeconfig.Info{Exec: "sh", ExecArgs: []string{strings.Repeat("a ", 2000) + "evil"}}, false)
+	if s := strings.Join(l, "\n"); len(l) > 20 || !strings.Contains(s, "more characters: look at the kubeconfig") {
+		t.Errorf("%d lines:\n%s", len(l), s)
+	}
+}
+
+// The menu names missing login programs that checks need, not those only a login needs.
+func TestMenuWarnsAboutLoginPrograms(t *testing.T) {
+	f := newFixture(t)
+	user := func(name, exec string) {
+		f.h.Write(t, ".kube/config."+name, strings.Replace(testutil.KubeConfig("https://127.0.0.1:1"), "user: {}", "user: {exec: "+exec+"}", 1))
+	}
+	user("dev", "{command: aws-iam-authenticator, args: [token]}")
+	f.run("import")
+	f.run("shell", "zsh")
+	if !strings.Contains(f.menuFirst, "aws-iam-authenticator not found: login program of dev") || strings.Contains(f.menuFirst, "aws not found") {
+		t.Errorf("menu:\n%s", f.menuFirst)
+	}
+	if f.run("doctor"); !strings.Contains(f.stdout.String(), "aws      not found; you may need it to log in to dev") {
+		t.Errorf("doctor:\n%s", f.stdout.String())
 	}
 }

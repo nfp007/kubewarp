@@ -2,10 +2,6 @@ version: 2
 
 project_name: kubewarp
 
-before:
-  hooks:
-    - go mod tidy
-
 builds:
   - id: kubewarp
     main: ./cmd/kubewarp
@@ -35,6 +31,14 @@ checksum:
 sboms:
   - artifacts: archive
 
+# checksums.txt names every archive, so its signature covers them all. install.sh and
+# kubewarp update check it with internal/selfupdate/release.pub.
+signs:
+  - artifacts: checksum
+    cmd: openssl
+    args: [dgst, -sha256, -sign, "{{ .Env.KUBEWARP_SIGNING_KEY_FILE }}", -out, "${signature}", "${artifact}"]
+    signature: "${artifact}.sig"
+
 changelog:
   sort: asc
   use: github
@@ -54,6 +58,7 @@ changelog:
       - "^chore:"
 
 release:
+  prerelease: auto # v1.2.3-rc1 is never offered as the latest release
   github:
     owner: nfp007
     name: kubewarp

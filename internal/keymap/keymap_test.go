@@ -47,3 +47,15 @@ func TestErrors(t *testing.T) {
 		t.Error("unknown menu not reported")
 	}
 }
+
+func TestCtrlCAlwaysQuits(t *testing.T) {
+	for _, keys := range [][]string{{"esc", "q"}, {}} {
+		m, errs := Build(MenuSwitch, map[string][]string{Quit: keys})
+		if len(errs) != 0 || m.Action("ctrl+c") != Quit {
+			t.Errorf("%v: %q %v", keys, m.Action("ctrl+c"), errs)
+		}
+	}
+	if m, _ := Build(MenuSwitch, map[string][]string{Quit: {"q"}, None: {"ctrl+c"}}); m.Action("ctrl+c") != None {
+		t.Error("an own binding of ctrl+c is ignored")
+	}
+}

@@ -49,6 +49,7 @@ func TestParseRejects(t *testing.T) {
 		"empty":          {"", "cluster list"},
 		"no version":     {"clusters: []\n", "version: 1 is missing"},
 		"newer":          {"version: 2\nclusters: []\n", "kubewarp update"},
+		"newer, new key": {"version: 2\nteams: []\n", "kubewarp update"},
 		"no clusters":    {"version: 1\n", "no clusters"},
 		"insecure":       {one(", insecure: true"), "insecure"},
 		"trusted":        {one(", trusted: [ab]"), "trusted"},

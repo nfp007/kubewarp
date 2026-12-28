@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/fsutil"
 )
 
@@ -29,7 +30,8 @@ const (
 
 // Entry is the last known status of one cluster.
 type Entry struct {
-	Checked time.Time `json:"checked"`
+	Checked time.Time `json:"checked"` // when the check ended
+	Started time.Time `json:"started,omitzero"`
 	State   string    `json:"state"`
 	Detail  string    `json:"detail,omitempty"`
 }
@@ -44,6 +46,7 @@ func Read(dir, name string) (e Entry, ok bool) {
 	if json.Unmarshal(data, &e) != nil || e.State == "" {
 		return Entry{}, false
 	}
+	e.Detail = clean.Line(e.Detail) // part of it can come from a server
 	return e, true
 }
 

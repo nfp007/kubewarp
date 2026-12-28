@@ -6,11 +6,11 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"fmt"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
 
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/flock"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
@@ -45,6 +45,11 @@ type Cert struct {
 	Actions []string // possible actions, in the order to offer them
 	// Problem says why nothing can be done (no Actions).
 	Problem string
+	// Replaced: fingerprints the user accepted before; a server now presents another
+	// certificate, which is not trusted.
+	Replaced []string
+	// unchecked: the kubeconfig's CA list cannot be read, so the peers' OK says nothing.
+	unchecked bool
 	// ID identifies the certificates shown; an action is carried out only for the same.
 	ID string
 }
@@ -72,7 +77,7 @@ func (c *Checker) Certificate(ctx context.Context, cl config.Cluster) Cert {
 		switch {
 		case err != nil:
 			out.Notes = append(out.Notes, "OAuth server not found ("+firstLine(err.Error())+"); oc login may still fail")
-		case sameHost(issuer, info.Server):
+		case kubeconfig.SameHost(issuer, info.Server):
 		default:
 			out.Peers = append(out.Peers, c.peer(ctx, "OAuth server", issuer, ""))
 		}
@@ -83,7 +88,7 @@ func (c *Checker) Certificate(ctx context.Context, cl config.Cluster) Cert {
 	if len(info.CAData) > 0 {
 		certs, err := tlscert.Parse(info.CAData)
 		if err != nil {
-			out.Problem = "certificate-authority-data unreadable: " + err.Error()
+			out.Problem, out.unchecked = "certificate-authority-data unreadable: "+err.Error(), true
 			return out
 		}
 		for _, crt := range certs {
@@ -94,7 +99,7 @@ func (c *Checker) Certificate(ctx context.Context, cl config.Cluster) Cert {
 	}
 	current, base, err := c.rootPools(info, own)
 	if err != nil {
-		out.Problem = err.Error()
+		out.Problem, out.unchecked = err.Error(), true
 		return out
 	}
 
@@ -132,6 +137,9 @@ func (c *Checker) Certificate(ctx context.Context, cl config.Cluster) Cert {
 		if p.Problem != "" {
 			problems = append(problems, p.Role+": "+p.Problem)
 		}
+	}
+	if !info.Insecure {
+		out.Replaced = replaced(cl.Trusted, out.Peers)
 	}
 	insecureOK := info.CAFile == "" && len(own) == 0
 	switch {
@@ -175,7 +183,11 @@ func (c *Checker) untrustedPeer(ctx context.Context, cl config.Cluster) (Peer, b
 	if cl.Type != config.TypeOpenShift {
 		return Peer{}, false
 	}
-	for _, p := range c.Certificate(ctx, cl).Peers {
+	cert := c.Certificate(ctx, cl)
+	if cert.unchecked {
+		return Peer{}, false // oc says what is wrong with the CA list
+	}
+	for _, p := range cert.Peers {
 		if len(p.Chain) > 0 && !p.OK {
 			return p, true
 		}
@@ -220,12 +232,6 @@ func (c *Checker) rootPools(info kubeconfig.Info, own []*x509.Certificate) (curr
 		base = current
 	}
 	return current, base, nil
-}
-
-func sameHost(a, b string) bool {
-	ua, err1 := url.Parse(a)
-	ub, err2 := url.Parse(b)
-	return err1 == nil && err2 == nil && ua.Host == ub.Host
 }
 
 // lock takes the login lock of name: oc login rewrites the same kubeconfig.
@@ -313,13 +319,26 @@ func removePins(file string, fps []string) error {
 	return nil
 }
 
-// Describe returns the lines that show the certificates to the user: five per server.
+// Describe returns the lines that show the certificates to the user: five per server. The
+// names in a certificate are chosen by whoever made it, so they come last and filtered.
 func (c Cert) Describe() []string {
 	var out []string
+	pretty := func(label, fingerprint string) []string { // 95 characters: two lines of 16 bytes
+		fp := tlscert.Pretty(fingerprint)
+		return []string{"  " + label + "  " + fp[:min(len(fp), 47)], "          " + fp[min(len(fp), 48):]}
+	}
+	if len(c.Replaced) > 0 {
+		out = append(out,
+			"This is not the certificate you accepted. It may have been renewed, or",
+			"someone may be intercepting the connection. Ask the cluster's administrator.")
+		for _, fp := range c.Replaced {
+			out = append(out, pretty("before", fp)...)
+		}
+	}
 	installer := false
 	for _, p := range c.Peers {
 		if len(p.Chain) == 0 {
-			out = append(out, p.Role+" · "+p.Problem, "  "+p.URL)
+			out = append(out, p.Role+" · "+p.Problem, "  "+clean.Short(p.URL, 200))
 			continue
 		}
 		state := "not trusted"
@@ -330,34 +349,36 @@ func (c Cert) Describe() []string {
 			state = p.Problem
 		}
 		leaf := p.Chain[0]
-		issuer := leaf.Issuer.String()
-		if signer := installerSigner(leaf.Issuer.CommonName); signer != "" {
-			issuer += " (" + signer + ")"
-			installer = true
-		}
-		fp := tlscert.Pretty(p.Fingerprint) // 95 characters: two lines of 16 bytes
-		out = append(out,
-			p.Role+" · "+state+" · until "+leaf.NotAfter.Format("2006-01-02"),
-			"  "+p.URL,
-			"  issuer  "+issuer,
-			"  sha256  "+fp[:min(len(fp), 47)],
-			"          "+fp[min(len(fp), 48):],
-		)
+		installer = installer || (!p.OK && installerSigner(leaf.Issuer.CommonName))
+		out = append(out, p.Role+" · "+state+" · until "+leaf.NotAfter.Format("2006-01-02"), "  "+clean.Short(p.URL, 200))
+		out = append(out, pretty("sha256", p.Fingerprint)...)
+		out = append(out, "  issuer  "+clean.Short(leaf.Issuer.String(), 100))
 	}
-	if installer {
-		out = append(out, "OpenShift's own certificates: the cluster is probably not fully set up yet.")
+	if installer && len(c.Replaced) == 0 {
+		out = append(out, "The issuer is named like that of a new OpenShift cluster, but anyone can use",
+			"that name: compare the sha256.")
 	}
 	return append(out, c.Notes...)
 }
 
-// installerSigner names the signers OpenShift creates for itself while it is set up
-// (kube-apiserver-lb-signer, …, ingress-operator@<time>); "" for others.
-func installerSigner(cn string) string {
-	switch {
-	case strings.HasPrefix(cn, "kube-apiserver-") && strings.HasSuffix(cn, "-signer"):
-		return "installer"
-	case strings.HasPrefix(cn, "ingress-operator@"):
-		return "default ingress"
+// installerSigner reports whether cn is a signer name OpenShift uses for itself while it
+// is set up (kube-apiserver-lb-signer, …, ingress-operator@<time>).
+func installerSigner(cn string) bool {
+	return strings.HasPrefix(cn, "kube-apiserver-") && strings.HasSuffix(cn, "-signer") ||
+		strings.HasPrefix(cn, "ingress-operator@")
+}
+
+// replaced returns the accepted certificates that no server presents any more, if one
+// presents a certificate that is not trusted instead. A server that is new (such as an
+// OAuth server found only now) replaces nothing.
+func replaced(trusted []string, peers []Peer) []string {
+	gone, unknown := slices.Clone(trusted), false
+	for _, p := range peers {
+		gone = slices.DeleteFunc(gone, func(fp string) bool { return fp == p.Fingerprint })
+		unknown = unknown || (len(p.Chain) > 0 && !p.OK)
 	}
-	return ""
+	if !unknown {
+		return nil
+	}
+	return gone
 }

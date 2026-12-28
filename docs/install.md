@@ -19,7 +19,7 @@ kubewarp runs on Linux and macOS, amd64 and arm64.
 
 You need only those your clusters use. Setup and `kubewarp doctor` check them, also the
 login programs, and print install commands for `oc` and `kubectl`. kubewarp needs nothing
-else; the install script uses `curl` and `tar`.
+else; the install script uses `curl`, `tar` and `openssl`.
 
 ## 1. Download
 
@@ -27,8 +27,9 @@ else; the install script uses `curl` and `tar`.
 curl -fsSL https://raw.githubusercontent.com/nfp007/kubewarp/main/scripts/install.sh | bash
 ```
 
-The script downloads the release archive for your OS and CPU, checks it against the
-release's `checksums.txt` and installs the binary to `~/.local/bin`. In a terminal it then
+The script downloads the release archive for your OS and CPU, checks the signature of the
+release's `checksums.txt` and the archive against it, and installs the binary to
+`~/.local/bin`. Releases up to v0.4.0 are not signed; the script knows their checksums. In a terminal it then
 offers to set up your shell ([step 2](#2-set-up-your-shell)), unless that is done already.
 
 | Option | Environment variable | Default |
@@ -36,12 +37,12 @@ offers to set up your shell ([step 2](#2-set-up-your-shell)), unless that is don
 | `--version <tag>` | `KUBEWARP_VERSION` | latest release |
 | `--dir <path>` | `KUBEWARP_INSTALL_DIR` | `~/.local/bin` |
 | `--no-setup` | `KUBEWARP_NO_SETUP=1` | offer the shell setup |
-| — | `KUBEWARP_BASE_URL` | GitHub release downloads; a local directory (e.g. `dist/` from `mise run snapshot`) also works |
+| — | `KUBEWARP_BASE_URL` | GitHub release downloads; another https address (signed like the original), or a local directory such as `dist/` from `mise run snapshot` (no signature needed) |
 
 Pass options through the pipe with `bash -s --`:
 
 ```sh
-curl -fsSL .../install.sh | bash -s -- --version v0.3.0 --dir /usr/local/bin
+curl -fsSL .../install.sh | bash -s -- --version v0.4.0 --dir /usr/local/bin
 ```
 
 ### Other ways
@@ -50,7 +51,7 @@ curl -fsSL .../install.sh | bash -s -- --version v0.3.0 --dir /usr/local/bin
 |---|---|
 | mise | `mise use -g github:nfp007/kubewarp` |
 | Go | `go install github.com/nfp007/kubewarp/cmd/kubewarp@latest` |
-| Manual | download an archive from the [releases page](https://github.com/nfp007/kubewarp/releases), check it against `checksums.txt` |
+| Manual | download an archive from the [releases page](https://github.com/nfp007/kubewarp/releases), check it against `checksums.txt`, and that with `openssl dgst -sha256 -verify release.pub -signature checksums.txt.sig checksums.txt` ([release.pub](../internal/selfupdate/release.pub)) |
 
 ## 2. Set up your shell
 
@@ -73,14 +74,15 @@ checked and what it does:
 | 5. Clusters | add the kubeconfigs found in `~/.kube`, load a [shared cluster list](#shared-cluster-list), or skip? Only while the cluster list is empty | add those found, else skip |
 | 6. Programs | – (shows what is missing and how to install it) | |
 
-A re-run keeps the installed name, guard, `PATH` and right-prompt settings unless a flag
-changes them.
+`--yes` takes these defaults without asking. A re-run keeps the installed name, guard,
+`PATH` and prompt settings unless a flag changes them. `--prompt-right` alone uses the
+`plain` style if none is installed.
 
 | Shell | File | What is written |
 |---|---|---|
 | fish | `~/.config/fish/conf.d/kubewarp.fish` | a file of its own |
 | zsh | `${ZDOTDIR:-~}/.zshrc` | a block between `# >>> kubewarp >>>` markers |
-| bash | `~/.bashrc` (`~/.bash_profile` on macOS) | the same block |
+| bash | `~/.bashrc`; on macOS the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists, else a new `~/.bash_profile` | the same block |
 
 The `PATH` entry is part of the same block and only takes effect when the directory is
 missing from `PATH`, so it is never added twice. The block only runs `kubewarp init <shell>` when kubewarp is installed, so upgrades
@@ -110,6 +112,11 @@ kubewarp doctor                   # check config, tools and setup
 | completion | `kw <TAB>`: clusters (with API server), `none`, subcommands; `kubewarp <TAB>` |
 | guard | `oc` / `kubectl` refuse to run while no cluster is selected (help, completion, `version --client` and `--kubeconfig` stay allowed); `oc login` / `oc logout` drop the cached status |
 
+**Aliases.** An alias named like the switch function (`kw`) is removed when kubewarp loads;
+one defined later in your startup file hides it. An alias for `oc` or `kubectl`, such as
+`alias kubectl=kubecolor`, keeps working and takes the place of the guard: with no cluster
+selected, the command then fails with a connection error instead of kubewarp's message.
+
 ### Files
 
 Everything is in your home directory; nothing needs `sudo`. If you set `ZDOTDIR`,
@@ -127,7 +134,14 @@ follow them.
 | `~/.kube/config.<name>` | new files for the clusters of a shared list, without a login; existing files are never changed | kept |
 | `~/.local/state/kubewarp/none.kubeconfig` | an empty, read-only kubeconfig, selected while no cluster is | kept |
 
-Setup reads other files but does not change them: your existing kubeconfigs (`~/.kube/config.*`), and your fish prompt files to warn about a cluster that would show twice.
+**Read, never changed:**
+
+| File | Why |
+|---|---|
+| `~/.kube/config.*` | setup and import: which clusters you have |
+| your fish prompt files, `~/.zshrc` | setup: warn about a cluster that would show twice, detect Powerlevel10k |
+| `~/.claude.json` | the manage menu, if the file exists: which MCP servers use a cluster's kubeconfig (`in MCP`). Only server names and their `KUBECONFIG` are used; nothing of it is stored or sent |
+
 `kubewarp setup --dry-run` prints the changes and writes nothing.
 
 **Written later, while you use it:**
@@ -135,10 +149,15 @@ Setup reads other files but does not change them: your existing kubeconfigs (`~/
 | File | When |
 |---|---|
 | `~/.cache/kubewarp/status/` | each status check: last known status per cluster, no credentials |
+| `~/.cache/kubewarp/status/.lock.*`, `~/.config/kubewarp/config.yaml.lock` | lock files, so that two kubewarp processes do not get in each other's way; at most the time of a login in them |
+| `~/.kube/config.<name>.lock` | for a moment, while kubewarp changes that kubeconfig: the same lock `oc` and `kubectl` use |
 | `~/.config/kubewarp/config.yaml` | you add, change, reorder or delete clusters, or accept a certificate |
 | `~/.kube/config.<name>` | only on your action: a login (`oc` stores the token there), accepting a certificate, adding a shared cluster list, or creating, editing, renaming or deleting the cluster |
 
 The plain `~/.kube/config` is never changed.
+
+You can edit `config.yaml` by hand. When kubewarp changes it, your comments, keys it does not
+know, the file mode and a symlink stay; blank lines are removed.
 
 ### Prompt
 
@@ -209,6 +228,19 @@ function prompt_kube
 end
 ```
 
+## Import from ~/.kube
+
+`kw import` adds every `~/.kube/config.<name>` file that is not in the list yet. It names the
+files it skips:
+
+| Skipped | Why |
+|---|---|
+| `config.lock`, `config.<name>.lock` | lock files of `oc` and `kubectl` |
+| ending in `.bak`, `.backup`, `.old`, `.orig`, `.save`, `.swp`, `.tmp` | backup copies; the manage menu can still add them |
+| names of a command, such as `config.list` | `kw list` runs the command |
+| other characters than `A-Z a-z 0-9 . _ -`, or starting with `-` | not a valid name |
+| files that are no kubeconfig | they cannot be read |
+
 ## Shared cluster list
 
 A YAML file with a team's clusters, on disk or behind https:
@@ -241,6 +273,23 @@ kubeconfig (`kw manage`, then `e`), or skip the list and use the kubeconfig your
 command writes, such as `aws eks update-kubeconfig --kubeconfig ~/.kube/config.<name>`.
 kubewarp sends no credentials of its own when it loads an address, so it must be readable
 without a login.
+
+## Login programs in a kubeconfig
+
+A kubeconfig can name a program that `oc` and `kubectl` run to log in. kubewarp shows it when
+you import the file (`runs:`) and in the manage menu.
+
+| Program | What kubewarp does |
+|---|---|
+| `aws`, `aws-iam-authenticator`, `gke-gcloud-auth-plugin`, `kubelogin`, `kubectl oidc-login`, used in the usual way | runs it |
+| any other, such as `tsh` or a script | does not run it until you allow it: the background check only asks whether the server answers |
+| a known name with another path, or with settings that make it run something else | treated like any other |
+
+The first time you switch to such a cluster, kubewarp shows the whole command and asks. "Do not
+run it" is preselected and does not switch. Your answer is kept for that cluster (`program:` in
+`config.yaml`) until the command, its arguments or its settings change. Without a terminal,
+nothing is run or switched. This covers what kubewarp starts: `oc` or `kubectl` that you run
+yourself with such a file run the program without asking.
 
 ## Cloud and OIDC clusters (experimental)
 
@@ -281,8 +330,8 @@ kubewarp update           # install the latest release
 kubewarp update --check   # only show whether there is one
 ```
 
-The archive is checked against the release's `checksums.txt` before the binary is replaced;
-if anything fails, the old version stays. Clusters, settings and shell setup are kept.
+The signature of the release's `checksums.txt` and the archive's checksum are checked before
+the binary is replaced; if anything fails, the old version stays. Clusters, settings and shell setup are kept.
 kubewarp never looks for updates by itself.
 
 | Installed with | Update with |
@@ -300,7 +349,8 @@ kubewarp uninstall --purge   # also remove kubewarp's config (cluster list), cac
 kubewarp uninstall --yes     # do not ask (scripts)
 ```
 
-If the binary is already gone or does not run, use the script (it does not ask):
+If the binary is already gone or does not run, use the script. It does not ask, and removes
+the shell setup itself:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nfp007/kubewarp/main/scripts/uninstall.sh | bash

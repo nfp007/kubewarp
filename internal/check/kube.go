@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/nfp007/kubewarp/internal/config"
-	"github.com/nfp007/kubewarp/internal/flock"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/status"
 	"github.com/nfp007/kubewarp/internal/tools"
@@ -36,9 +35,9 @@ func method(cl config.Cluster, info kubeconfig.Info) (Method, bool) {
 	return MethodOf(info)
 }
 
-// findPrograms reports the first program of m that is not installed.
-func (c *Checker) findPrograms(m Method) error {
-	for _, p := range m.Programs {
+// findPrograms reports the first of programs that is not installed.
+func (c *Checker) findPrograms(programs []string) error {
+	for _, p := range programs {
 		if _, ok := tools.Find(p, c.pathEnv(), c.Paths.KubeDir); !ok {
 			return &MissingToolError{Tool: p}
 		}
@@ -56,11 +55,7 @@ func (c *Checker) probe(ctx context.Context, info kubeconfig.Info) error {
 	}
 	ca := info.CAData
 	if len(ca) == 0 && info.CAFile != "" {
-		file := info.CAFile
-		if !filepath.IsAbs(file) {
-			file = filepath.Join(c.Paths.KubeDir, file)
-		}
-		data, err := os.ReadFile(file) //nolint:gosec // named by the user's kubeconfig
+		data, err := os.ReadFile(info.CAFile)
 		if err != nil {
 			return err
 		}
@@ -92,14 +87,15 @@ func (c *Checker) probe(ctx context.Context, info kubeconfig.Info) error {
 	return resp.Body.Close()
 }
 
-// checkSelf is the background check of a cluster whose program logs in by itself.
-func (c *Checker) checkSelf(ctx context.Context, cl config.Cluster, info kubeconfig.Info) (status.Entry, error) {
+// checkProbe is the background check of a cluster whose program must not be called: it
+// logs in by itself, or the user has not allowed it. detail says why.
+func (c *Checker) checkProbe(ctx context.Context, cl config.Cluster, info kubeconfig.Info, detail string) (status.Entry, error) {
 	pctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 	err := c.probe(pctx, info)
 	switch {
 	case err == nil:
-		return c.save(cl.Name, status.Entry{State: okState(cl, info, status.Reachable), Detail: LoginNotChecked}), nil
+		return c.save(cl.Name, status.Entry{State: okState(cl, info, status.Reachable), Detail: detail}), nil
 	case ctx.Err() != nil:
 		return status.Entry{}, ctx.Err()
 	case TLSRE.MatchString(err.Error()):
@@ -127,6 +123,7 @@ func okState(cl config.Cluster, info kubeconfig.Info, normal string) string {
 // loginKube logs in to a Kubernetes cluster with the method m. e and out are the entry
 // and the full output of the check before.
 func (c *Checker) loginKube(ctx context.Context, cl config.Cluster, info kubeconfig.Info, m Method, e status.Entry, out string, stdio IO) (Outcome, error) {
+	begin := time.Now()
 	if m.Terminal && stdio.Stdin == nil {
 		return Outcome{Code: CodeAuth, Entry: e, Message: m.Provider + " login needs a terminal", NeedsTerminal: true}, nil
 	}
@@ -136,13 +133,13 @@ func (c *Checker) loginKube(ctx context.Context, cl config.Cluster, info kubecon
 		if err != nil {
 			return Outcome{}, err
 		}
-		if err := c.findPrograms(m); err != nil {
+		if err := c.findPrograms(m.Programs); err != nil {
 			return Outcome{}, err
 		}
 		fmt.Fprintf(orDiscard(stdio.Stderr), "%s: checking the %s login; a browser may open\n", cl.Name, m.Provider)
 		text, err := c.attached(ctx, cl.Name, nil, stdio, true, bin, "get", "--raw", "/version")
 		if ctx.Err() != nil {
-			return Outcome{Code: CodeAuth, Entry: e, Message: "login cancelled"}, nil
+			return Outcome{Code: CodeAuth, Entry: e, Message: stopped(ctx, begin)}, nil
 		}
 		if err != nil {
 			e = c.save(cl.Name, status.Entry{State: status.Expired, Detail: orText(lastLine(text), err.Error())})
@@ -166,28 +163,31 @@ func (c *Checker) loginKube(ctx context.Context, cl config.Cluster, info kubecon
 	// Clusters often share one login: let the first one do it.
 	h := fnv.New64a()
 	_, _ = io.WriteString(h, strings.Join(append(command, m.Env...), "\x00"))
-	start := time.Now()
-	unlock, err := flock.Lock(ctx, c.lockFile("login-command", fmt.Sprintf("%x", h.Sum64())))
+	lock := c.lockFile("login-command", fmt.Sprintf("%x", h.Sum64()))
+	unlock, waited, err := waitLock(ctx, lock, cl.Name, stdio.Stderr)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("%s: another login is running: %w", cl.Name, err)
 	}
 	defer unlock()
-	waited := time.Since(start) > 300*time.Millisecond
-	if waited {
-		if e, _, err = c.check(ctx, cl); err != nil {
+	// Another process may have done this login while this one waited, or after the check
+	// that found it expired.
+	done := waited || loggedInSince(lock, e.Started)
+	if done {
+		if e, _, err = c.check(ctx, cl, true); err != nil {
 			return Outcome{}, err
 		}
 	}
-	if !waited || e.State == status.Expired {
+	if !done || e.State == status.Expired {
 		fmt.Fprintf(orDiscard(stdio.Stderr), "%s: not logged in or session expired, running %s\n", cl.Name, text)
 		tail, err := c.attached(ctx, cl.Name, m.Env, stdio, false, bin, command[1:]...)
 		if ctx.Err() != nil {
-			return Outcome{Code: CodeAuth, Entry: e, Message: "login cancelled"}, nil
+			return Outcome{Code: CodeAuth, Entry: e, Message: stopped(ctx, begin)}, nil
 		}
 		if err != nil {
 			return Outcome{Code: CodeAuth, Entry: e, Message: text + " failed: " + orText(lastLine(tail), err.Error())}, nil
 		}
-		if e, _, err = c.check(ctx, cl); err != nil {
+		_ = os.WriteFile(lock, []byte(c.Now().Format(time.RFC3339Nano)), 0o600) // for loggedInSince; best effort
+		if e, _, err = c.check(ctx, cl, true); err != nil {
 			return Outcome{}, err
 		}
 	}
@@ -202,6 +202,16 @@ func (c *Checker) loginKube(ctx context.Context, cl config.Cluster, info kubecon
 	return Outcome{Code: CodeAuth, Entry: e, Message: "still not logged in after " + text + ": " + e.Detail}, nil
 }
 
+// loggedInSince reports whether the login that lock guards succeeded after t.
+func loggedInSince(lock string, t time.Time) bool {
+	data, err := os.ReadFile(lock) //nolint:gosec // kubewarp's own lock file
+	if err != nil {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, string(data))
+	return err == nil && at.After(t)
+}
+
 func orText(s, other string) string {
 	if s == "" {
 		return other
@@ -214,14 +224,18 @@ func orText(s, other string) string {
 func (c *Checker) attached(ctx context.Context, name string, env []string, stdio IO, quiet bool, bin string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // a login program found in PATH, see MethodOf
 	cmd.Env = append(c.env(name), env...)
-	cmd.WaitDelay = time.Second
+	if filepath.Base(bin) == tools.Kubectl {
+		stopChildren(cmd, "")
+	} else {
+		stopChildren(cmd, "python") // gcloud and az are scripts around it
+	}
 	var tail tailBuffer
 	var mu sync.Mutex
 	cmd.Stdin = stdio.Stdin
 	if !quiet {
-		cmd.Stdout = lockedWriter{&mu, io.MultiWriter(orDiscard(stdio.Stdout), &tail)}
+		cmd.Stdout = lockedWriter{&mu, io.MultiWriter(shown(stdio.Stdout), &tail)}
 	}
-	cmd.Stderr = lockedWriter{&mu, io.MultiWriter(orDiscard(stdio.Stderr), &tail)}
-	err := cmd.Run()
+	cmd.Stderr = lockedWriter{&mu, io.MultiWriter(shown(stdio.Stderr), &tail)}
+	err := run(cmd)
 	return tail.String(), err
 }

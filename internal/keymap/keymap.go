@@ -126,8 +126,14 @@ func Build(menu string, overrides map[string][]string) (Map, []error) {
 	return Map{byKey: byKey, byAction: byAction}, errs
 }
 
-// Action returns the action bound to key, or "".
-func (m Map) Action(key string) string { return m.byKey[key] }
+// Action returns the action bound to key, or "". Ctrl-C quits unless it is bound to
+// something else, so no configuration leaves a menu without a way out.
+func (m Map) Action(key string) string {
+	if a := m.byKey[key]; a != "" || key != "ctrl+c" {
+		return a
+	}
+	return Quit
+}
 
 // Keys returns the keys bound to action.
 func (m Map) Keys(action string) []string { return m.byAction[action] }

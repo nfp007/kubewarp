@@ -9,6 +9,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/manage"
@@ -46,7 +47,7 @@ func planProfile(store manage.Store, p paths.Paths, cfg *config.Config, prof *pr
 		case listed:
 			it.note = "already in your list"
 			if err == nil && info.Server != c.Server {
-				it.note += ", with the server " + info.Server
+				it.note += ", with the server " + clean.Line(info.Server)
 			}
 		case slices.Contains(store.Reserved, c.Name):
 			it.note = "✗ the name is reserved for a command"
@@ -57,7 +58,10 @@ func planProfile(store manage.Store, p paths.Paths, cfg *config.Config, prof *pr
 		default:
 			it.add, it.hasFile, it.note = true, true, "uses your existing kubeconfig"
 			if info.Server != c.Server {
-				it.note += ", with the server " + info.Server
+				it.note += ", with the server " + clean.Line(info.Server)
+			}
+			if info.Exec != "" {
+				it.note += ", runs " + clean.Short(info.Program(), 100)
 			}
 		}
 		out = append(out, it)

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -33,6 +34,7 @@ type fixture struct {
 	parent      string // shell kubewarp is started from
 	exe         string
 	http        *http.Client
+	in          io.Reader // instead of stdin
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -56,9 +58,13 @@ func (f *fixture) tools(t *testing.T, which ...string) {
 func (f *fixture) run(args ...string) int {
 	f.stdout.Reset()
 	f.stderr.Reset()
+	var in io.Reader = strings.NewReader(f.stdin)
+	if f.in != nil {
+		in = f.in
+	}
 	return Run(args, Env{
 		Environ:     f.h.Environ(),
-		Stdin:       strings.NewReader(f.stdin),
+		Stdin:       in,
 		Interactive: f.interactive,
 		ParentShell: func() string { return f.parent },
 		Exe:         f.exe,
@@ -138,7 +144,7 @@ func TestShellSelect(t *testing.T) {
 		t.Errorf("stdout = %q, want %q", f.stdout.String(), want)
 	}
 
-	if code := f.run("shell", "bash", "nope"); code != ExitError || f.stdout.Len() != 0 {
+	if code := f.run("shell", "bash", "nope"); code != ExitUsage || f.stdout.Len() != 0 {
 		t.Errorf("unknown cluster: code %d stdout %q", code, f.stdout.String())
 	}
 
@@ -205,7 +211,7 @@ kw nope 2>/dev/null; echo "rc=$?"
 	}
 	scripts["zsh"] = strings.Replace(scripts["bash"], "init bash", "init zsh", 1)
 	none := filepath.Join(f.h.Dir, ".local/state/kubewarp/none.kubeconfig")
-	want := "start=" + none + "\nprod=prod\nnone=" + none + "|\nrc=1\n"
+	want := "start=" + none + "\nprod=prod\nnone=" + none + "|\nrc=3\n"
 	for _, sh := range []string{"fish", "bash", "zsh"} {
 		t.Run(sh, func(t *testing.T) {
 			path, err := exec.LookPath(sh)
@@ -377,5 +383,66 @@ func TestManageFromShell(t *testing.T) {
 	f.run("shell", "bash")
 	if !strings.Contains(f.menuView, "reserved") {
 		t.Errorf("reserved name accepted:\n%s", f.menuView)
+	}
+}
+
+func TestUsageErrors(t *testing.T) {
+	f := newFixture(t)
+	f.run("import")
+	for _, args := range [][]string{
+		{"login", "--timeout", "abc"},
+		{"login", "--timeout"},
+		{"list", "-z"},
+		{"list", "--nope"},
+		{"list", "extra"},
+		{"nope"},
+		{"login", "a", "b"},
+		{"check", "nope"},
+		{"login", "nope"},
+		{"shell", "zsh", "nope"},
+		{"shell", "zsh", "list", "--nope"},
+		{"config", "check", "extra"},
+	} {
+		if code := f.run(args...); code != ExitUsage || f.stdout.Len() != 0 {
+			t.Errorf("%v: %d %q %q", args, code, f.stdout.String(), f.stderr.String())
+		}
+	}
+}
+
+// The switch function evaluates stdout, so forwarded commands must not print there.
+func TestForwarded(t *testing.T) {
+	f := newFixture(t)
+	for _, tt := range [][2]string{{"setup --dry-run --yes --shell zsh", "zsh"}, {"--version", "kubewarp"}} {
+		if code := f.run(append([]string{"shell", "zsh"}, strings.Fields(tt[0])...)...); code != ExitOK || f.stdout.Len() != 0 || !strings.Contains(f.stderr.String(), tt[1]) {
+			t.Errorf("%s: %d %q %q", tt[0], code, f.stdout.String(), f.stderr.String())
+		}
+	}
+}
+
+// Text from a kubeconfig or a server cannot control the terminal.
+func TestHostileText(t *testing.T) {
+	f := newFixture(t)
+	const esc = `\x1b]52;c;eA==\a\n#ff0000`
+	kc := strings.NewReplacer("https://api.prod.example.com:6443", `"https://api.prod.example.com`+esc+`"`, "name: ctx", `name: "ctx`+esc+`"`, "current-context: ctx", `current-context: "ctx`+esc+`"`).
+		Replace(testutil.KubeConfig("https://api.prod.example.com:6443"))
+	f.h.Write(t, ".kube/config.prod", kc)
+	f.run("import")
+	f.h.Write(t, ".cache/kubewarp/status/prod.json", `{"checked":"2026-01-01T00:00:00Z","state":"unreachable","detail":"x\u001b[2Jy"}`)
+	f.h.Write(t, ".kube/config.dev", `clusters: "\x1b]52;c;eA==\a"`+"\n") // quoted in the parse error
+	f.h.Write(t, ".kube/config.cloud", strings.Replace(testutil.KubeConfig("https://127.0.0.1:1"), "user: {}", `user: {exec: {command: "\x1b]0;x\a"}}`, 1))
+	f.run("import")
+	f.h.Setenv("KUBECONFIG", filepath.Join(f.h.Dir, ".kube/config.prod"))
+	for _, args := range [][]string{{"list"}, {"prompt", "--context"}, {"prompt", "--fields"}, {"shell", "zsh", "manage"}, {"check"}, {"config", "check"}, {"doctor"}} {
+		f.run(args...)
+		out := f.stdout.String() + f.stderr.String() + f.menuFirst
+		if args[0] == "shell" && !strings.Contains(out, "x?[2Jy") {
+			t.Errorf("the hostile detail is not shown at all:\n%s", out)
+		}
+		if strings.Contains(out, "\x1b]") || strings.Contains(out, "\x1b[2J") || strings.Contains(out, "\a") {
+			t.Errorf("%v: %q", args, out)
+		}
+		if args[len(args)-1] == "--fields" && (strings.Count(out, "\n") != 4 || !strings.Contains(out, "ctx?")) {
+			t.Errorf("fields: %q", out)
+		}
 	}
 }

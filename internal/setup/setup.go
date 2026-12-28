@@ -119,6 +119,9 @@ func (o Options) initArgs(sh string) string {
 
 func home(env Env) string { return env.Getenv("HOME") }
 
+// bashLoginFiles are the files a bash login shell looks for, in this order.
+var bashLoginFiles = []string{".bash_profile", ".bash_login", ".profile"}
+
 // File returns the startup file setup writes for sh.
 func File(env Env, sh string) string {
 	switch sh {
@@ -135,9 +138,16 @@ func File(env Env, sh string) string {
 		}
 		return filepath.Join(dir, ".zshrc")
 	case "bash":
-		// macOS terminals start login shells, which read .bash_profile.
+		// macOS terminals start login shells, which read only the first of these files
+		// that exists: a new .bash_profile would hide the user's .profile.
 		if env.GOOS == "darwin" {
-			return filepath.Join(home(env), ".bash_profile")
+			for _, name := range bashLoginFiles {
+				f := filepath.Join(home(env), name)
+				if _, err := os.Stat(f); err == nil {
+					return f
+				}
+			}
+			return filepath.Join(home(env), bashLoginFiles[0])
 		}
 		return filepath.Join(home(env), ".bashrc")
 	}
@@ -160,6 +170,16 @@ func Detect(env Env) []Target {
 			out = append([]Target{t}, out...)
 		} else {
 			out = append(out, t)
+		}
+		// Set up earlier in a login file that another one hides now: still ours to remove.
+		if sh == "bash" && env.GOOS == "darwin" {
+			for _, name := range bashLoginFiles {
+				other := filepath.Join(home(env), name)
+				data, err := os.ReadFile(other) //nolint:gosec // fixed names in the home directory
+				if _, _, ok := blockRange(data); err == nil && ok && other != f {
+					out = append(out, Target{Shell: sh, File: other})
+				}
+			}
 		}
 	}
 	return out
@@ -206,7 +226,7 @@ func Status(t Target, o Options) (string, error) {
 	switch {
 	case !ok:
 		return Missing, nil
-	case string(block) == blockText(t.Shell, o):
+	case string(block) == blockText(t, o):
 		return Current, nil
 	}
 	return Outdated, nil
@@ -346,8 +366,12 @@ func PromptSegments(t Target, right bool) []PromptNote {
 	return notes
 }
 
-func blockText(sh string, o Options) string {
-	return BeginMarker + "\n" + Snippet(sh, o) + EndMarker + "\n"
+func blockText(t Target, o Options) string {
+	code := Snippet(t.Shell, o)
+	if t.Shell == "bash" && filepath.Base(t.File) == ".profile" { // other shells read it too
+		code = strings.Replace(code, "if command", `if [ -n "${BASH_VERSION:-}" ] && command`, 1)
+	}
+	return BeginMarker + "\n" + code + EndMarker + "\n"
 }
 
 // findBlock returns the marked block including the markers and the final newline.
@@ -390,7 +414,7 @@ func Content(t Target, old []byte, o Options, remove bool) []byte {
 	case ok:
 		out = append(out, old[:start]...)
 		if !remove {
-			out = append(out, blockText(t.Shell, o)...)
+			out = append(out, blockText(t, o)...)
 		}
 		out = append(out, old[end:]...)
 	case remove:
@@ -403,7 +427,7 @@ func Content(t Target, old []byte, o Options, remove bool) []byte {
 		if len(out) > 0 {
 			out = append(out, '\n')
 		}
-		out = append(out, blockText(t.Shell, o)...)
+		out = append(out, blockText(t, o)...)
 	}
 	return out
 }

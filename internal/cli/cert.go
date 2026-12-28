@@ -65,7 +65,7 @@ func certPrompt(cert check.Cert) menu.CertPrompt {
 	if cert.Problem != "" {
 		lines = append(lines, cert.Problem)
 	}
-	return menu.CertPrompt{Lines: lines, Actions: cert.Actions, ID: cert.ID}
+	return menu.CertPrompt{Lines: lines, Actions: cert.Actions, ID: cert.ID, Changed: len(cert.Replaced) > 0}
 }
 
 // resolveCert opens the certificate dialog of a cluster on the terminal, without the

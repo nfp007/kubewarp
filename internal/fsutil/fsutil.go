@@ -6,6 +6,25 @@ import (
 	"path/filepath"
 )
 
+// Target returns the file that path names, following symlinks also when the last one
+// points at a file that does not exist yet.
+func Target(path string) string {
+	for range 40 { // the kernel's limit
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			return real
+		}
+		l, err := os.Readlink(path)
+		if err != nil {
+			return path
+		}
+		if !filepath.IsAbs(l) {
+			l = filepath.Join(filepath.Dir(path), l)
+		}
+		path = l
+	}
+	return path
+}
+
 // WriteAtomic writes data to path via a temp file in the same directory and a rename, so
 // readers never see a partial file. Missing parent directories are created with mode 0700.
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
