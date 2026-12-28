@@ -69,8 +69,8 @@ Setup goes through six steps and shows for each what it checked and what it does
 PATH, prompt, startup file, clusters, and the programs your clusters need. It asks at most
 three things: whether to add kubewarp's directory to PATH (only if it is missing there),
 how to show the selected cluster in your prompt, and where your clusters come from (only
-while the cluster list is empty). Your prompt itself is not edited: kubewarp init wraps it
-when the shell starts.
+if there are new ones or the cluster list is empty). Your prompt itself is not edited:
+kubewarp init wraps it when the shell starts.
 
 --profile adds the clusters of a shared list, a file or an https address (see kubewarp
 import --help).

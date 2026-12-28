@@ -49,13 +49,16 @@ func complete(env Env, args []string) error {
 
 var ksSubcommandHelp = [][2]string{
 	{"login", "check the selected cluster, log in if needed"},
-	{"check", "check all clusters now"},
-	{"list", "clusters with cached status"},
-	{"import", "add new kubeconfig files or a shared cluster list"},
+	{"list", "check all clusters now and list them"},
+	{"ls", "short for list"},
+	{"import", "add kubeconfigs, the clusters of a large one, or a shared list"},
+	{"export", "write a cluster list for your team, without logins"},
 	{"doctor", "check the setup"},
 	{"setup", "set up your shell"},
 	{"manage", "add, rename, recolour, reorder, delete clusters"},
 	{"new", "create a cluster"},
 	{"update", "update kubewarp"},
 	{"uninstall", "remove kubewarp"},
+	{"version", "show the version"},
+	{"help", "show all commands"},
 }

@@ -52,8 +52,8 @@ func Init(sh string, o Options) (string, error) {
 end
 complete -c %[1]s -e
 complete -c %[1]s -f -n '__fish_is_first_arg' -a '(command kubewarp shell complete 1 2>/dev/null)'
-complete -c %[1]s -F -n '__fish_seen_subcommand_from import'
-complete -c %[1]s -f -n '__fish_seen_subcommand_from login check' -a '(command kubewarp shell complete 2 2>/dev/null)'
+complete -c %[1]s -F -n '__fish_seen_subcommand_from import export'
+complete -c %[1]s -f -n '__fish_seen_subcommand_from login list ls' -a '(command kubewarp shell complete 2 2>/dev/null)'
 if not set -q KUBEWARP_CLUSTER
     set -gx KUBECONFIG %[2]s
 end
@@ -117,8 +117,8 @@ fi
 			fmt.Fprintf(&b, `__kubewarp_complete_%[1]s() {
   local pos=$COMP_CWORD
   [ "$pos" -gt 2 ] && return 0
-  [ "$pos" -eq 2 ] && case "${COMP_WORDS[1]}" in login|check) ;; *) return 0 ;; esac
-  # No candidates (import): bash completes file names, see "-o default".
+  [ "$pos" -eq 2 ] && case "${COMP_WORDS[1]}" in login|list|ls) ;; *) return 0 ;; esac
+  # No candidates (import, export): bash completes file names, see "-o default".
   # Not compgen -W: it would run code in the words.
   local cur="${COMP_WORDS[COMP_CWORD]}" word rest
   COMPREPLY=()
@@ -131,13 +131,13 @@ complete -o default -F __kubewarp_complete_%[1]s %[1]s
 		} else {
 			fmt.Fprintf(&b, `__kubewarp_complete_%[1]s() {
   local -a items
-  if (( CURRENT == 3 )) && [[ $words[2] == import ]]; then
+  if (( CURRENT == 3 )) && [[ $words[2] == (import|export) ]]; then
     _files
     return
   fi
   if (( CURRENT == 2 )); then
     items=("${(@f)$(command kubewarp shell complete 1 --zsh 2>/dev/null)}")
-  elif (( CURRENT == 3 )) && [[ $words[2] == (login|check) ]]; then
+  elif (( CURRENT == 3 )) && [[ $words[2] == (login|list|ls) ]]; then
     items=("${(@f)$(command kubewarp shell complete 2 --zsh 2>/dev/null)}")
   fi
   (( ${#items} )) && _describe 'cluster' items

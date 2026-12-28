@@ -55,7 +55,7 @@ Setup goes through six steps. Each shows what it checked and what it does about 
 | 2. PATH | whether your shell finds `kubewarp` | asks to add its directory if it does not |
 | 3. Prompt | whether your prompt shows the selected cluster | asks how to show it |
 | 4. Startup file | whether your shell loads kubewarp | writes the file |
-| 5. Clusters | your cluster list and `~/.kube` | if the list is empty, asks: add the kubeconfigs it found, load a [shared list](#shared-cluster-list), or skip |
+| 5. Clusters | your cluster list and `~/.kube` | if it finds new clusters or the list is empty, asks: add the kubeconfigs it found, pick from [`~/.kube/config`](#one-large-kubeconfig), load a [shared list](#shared-cluster-list), or skip |
 | 6. Programs | `oc`, `kubectl`, and login programs your clusters use | tells you how to install what is missing |
 
 **Files setup touches:** only these, all in your home directory and without `sudo`.
@@ -64,7 +64,7 @@ Setup goes through six steps. Each shows what it checked and what it does about 
 |---|---|
 | your shell's startup file: `~/.config/fish/conf.d/kubewarp.fish`, `~/.zshrc`, or `~/.bashrc` (macOS: the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile` that exists) | fish: a new file; zsh and bash: one marked block, the rest of the file stays as it is |
 | `~/.config/kubewarp/config.yaml` | your cluster list, only if you add clusters |
-| `~/.kube/config.<name>` | one new file per cluster from a shared list; existing files are never changed |
+| `~/.kube/config.<name>` | one new file per cluster you pick from `~/.kube/config` or a shared list; an existing file changes only if you add or replace its login that way |
 | `~/.local/state/kubewarp/none.kubeconfig` | an empty kubeconfig, used while no cluster is selected |
 
 To see all changes first, run `kubewarp setup --dry-run`. [All files kubewarp uses](docs/install.md#files).
@@ -82,17 +82,18 @@ after the dot is the name in the menu: `~/.kube/config.prod` becomes `prod`.
 | You have | Do this |
 |---|---|
 | files named `~/.kube/config.<name>` | `kw import` (setup offers it too) |
-| only `~/.kube/config` | `cp ~/.kube/config ~/.kube/config.dev`, then `kw import` |
+| one `~/.kube/config`, also with many clusters | `kw import ~/.kube/config` ([how](#one-large-kubeconfig)) |
 | a cluster list from your team | `kw import <file or https address>` ([how](#shared-cluster-list)) |
 | an OpenShift cluster, no file yet | `kw new`: enter the API URL and log in through the browser |
 
-A file with several contexts counts as one cluster and uses its current context.
+A `config.<name>` file with several contexts counts as one cluster and uses its current context.
 
 Then switch:
 
 ```sh
 kw            # open the menu, pick a cluster
 kw prod       # or go there directly
+kw 2          # or by its number in the menu
 kubectl get nodes
 kw none       # done: no cluster selected
 ```
@@ -120,18 +121,26 @@ status means that a check or login is running; the row updates by itself.
 |---|---|
 | `kw` | open the menu |
 | `kw <name>` | switch directly; logs in first if the session expired |
+| `kw <number>` | the same, with the number from the menu or `kw list` |
 | `kw none` | select no cluster |
-| `kw login` | check the selected cluster and log in if needed (`--nodes` also lists its nodes) |
-| `kw check [name]` | check all clusters, or one, now |
-| `kw list` | list clusters with their last known status |
+| `kw login [name]` | check the selected (or named) cluster and log in if needed (`--nodes` also lists its nodes) |
+| `kw list [name]...` | check all clusters, or the named ones, now and list them; never logs in |
 | `kw new [name]` | add a cluster |
 | `kw manage` | rename, recolour, reorder, edit or delete clusters |
 | `kw import` | add new `~/.kube/config.<name>` files |
+| `kw import <kubeconfig>` | add the cluster of a kubeconfig, or pick from a [large one](#one-large-kubeconfig) |
+| `kw export <file> [name]...` | write a [cluster list](#shared-cluster-list) for your team |
 | `kw import <file or https address>` | add the clusters of a [shared list](#shared-cluster-list) |
 | `kw setup` | set up your shell, the prompt and the clusters |
 | `kw doctor` | check your setup |
 | `kw update` | update kubewarp |
 | `kw uninstall` | remove kubewarp |
+| `kw version` | show the version |
+| `kw help` | list all commands; `kw <command> --help` shows the options of one |
+
+`kw login`, `kw list` and `kw export <file>` take the number of a cluster too. A cluster whose
+name is a number, such as `1`, is always found by its name first. New clusters cannot have the name of a command, such as `list`
+or `export`; one that already has it can be selected only in the menu.
 
 Tab completes cluster names and commands.
 
@@ -175,9 +184,44 @@ Press `e` in the menu, or run `kw manage`:
 
 Creating or renaming never overwrites an existing file.
 
+### One large kubeconfig
+
+Many people have one `~/.kube/config` with everything in it. kubewarp splits it:
+
+```sh
+kw import ~/.kube/config
+```
+
+- You see all clusters in the file and tick the ones you want: Space ticks one, `a` all or
+  none, `e` edits a name, Enter adds them.
+- Each one gets its own `~/.kube/config.<name>` with nothing but its own login. The large file
+  is only read, never changed.
+- One entry per cluster and login: contexts that differ only in the namespace become one, with
+  the namespace of the current context.
+- Clusters without a login and servers you already have start unticked, with the reason. Broken
+  entries are shown but cannot be ticked.
+- Run it again when the large file has new logins. A cluster you already have, with the same
+  server and user name, is offered with "replace its login": tick it to take over the login from
+  the file. Nothing else of it changes, and `--yes` never replaces a login.
+- A cluster you have without a login, for example from a team list, gets the one from the file.
+- A kubeconfig with a single cluster works too, from any folder: `kw import ~/Downloads/lab.yaml`.
+  A file that is already named `~/.kube/config.<name>` is used as it is, without a copy.
+- `kubewarp setup` offers the same for `~/.kube/config`.
+- `--dry-run` only shows the list; `--yes` adds what is ticked without asking.
+
 ### Shared cluster list
 
-A team can keep its clusters in one file, so nobody has to type them in:
+A team can keep its clusters in one file, so nobody has to type them in. Write it from your own
+list:
+
+```sh
+kw export team.yaml              # pick the clusters
+kw export team.yaml prod stage   # or name them
+```
+
+`--yes` exports all clusters that others can use; `--force` replaces an existing file.
+
+The file never holds logins or certificates. It looks like this:
 
 ```yaml
 version: 1
@@ -246,7 +290,7 @@ Start with `kubewarp doctor`: it checks the configuration, `oc`, `kubectl` and y
 | `kw: command not found` | open a new terminal; if it is still missing, run `kubewarp setup` in this shell |
 | `oc` / `kubectl` refuse to run | no cluster is selected: pick one with `kw` |
 | the arrow in the prompt is a box or `?` | your terminal's font has no arrow: `kubewarp setup --prompt plain`, or [install a font](docs/install.md#prompt) |
-| a cluster is missing from the menu | its file must be named `~/.kube/config.<name>`; then run `kw import` |
+| a cluster is missing from the menu | name its file `~/.kube/config.<name>` and run `kw import`, or run `kw import <file>` |
 
 Still stuck? [Open an issue](https://github.com/nfp007/kubewarp/issues) with the output of
 `kubewarp doctor`. Remove names and paths you do not want to publish. For a security problem,

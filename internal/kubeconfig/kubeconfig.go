@@ -302,6 +302,17 @@ func lock(path string) (unlock func(), err error) {
 // writes the file back atomically (through a symlink, keeping the mode). An error from
 // fn leaves the file unchanged.
 func editCluster(path string, fn func(cluster *yaml.Node, info Info) error) error {
+	return editFile(path, func(root *yaml.Node, info Info) error {
+		cl := clusterNode(root, info.Cluster)
+		if cl == nil {
+			return fmt.Errorf("%s: no cluster %q", path, info.Cluster)
+		}
+		return fn(cl, info)
+	})
+}
+
+// editFile applies fn to the document in path, holding the clients' lock.
+func editFile(path string, fn func(root *yaml.Node, info Info) error) error {
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
@@ -330,11 +341,7 @@ func editCluster(path string, fn func(cluster *yaml.Node, info Info) error) erro
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
 		return fmt.Errorf("%s: empty kubeconfig", path)
 	}
-	cl := clusterNode(doc.Content[0], info.Cluster)
-	if cl == nil {
-		return fmt.Errorf("%s: no cluster %q", path, info.Cluster)
-	}
-	if err := fn(cl, info); err != nil {
+	if err := fn(doc.Content[0], info); err != nil {
 		return err
 	}
 	var buf strings.Builder

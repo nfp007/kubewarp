@@ -32,7 +32,7 @@ type Cluster struct {
 	Name   string `yaml:"name"`
 	Type   string `yaml:"type"` // empty: guessed from the server URL
 	Server string `yaml:"server"`
-	Color  string `yaml:"color"`
+	Color  string `yaml:"color,omitempty"`
 }
 
 // Profile is the whole file.
@@ -124,7 +124,7 @@ func Parse(data []byte) (*Profile, error) {
 		Kind string `yaml:"kind"`
 	}
 	if yaml.Unmarshal(data, &kind) == nil && kind.Kind == "Config" {
-		return nil, errors.New("this is a kubeconfig, not a cluster list; save it as ~/.kube/config.<name> and run kubewarp import")
+		return nil, errors.New("this is a kubeconfig, not a cluster list; add its clusters with kubewarp import <file> (download it first)")
 	}
 	// Before the strict reading: a newer format has keys this one does not know.
 	var head struct {
@@ -157,7 +157,7 @@ func Parse(data []byte) (*Profile, error) {
 			errs = append(errs, fmt.Errorf("cluster %q is listed twice", c.Name))
 		}
 		seen[c.Name] = true
-		if err := checkServer(c.Server); err != nil {
+		if err := CheckServer(c.Server); err != nil {
 			errs = append(errs, fmt.Errorf("cluster %q: %w", c.Name, err))
 		}
 		if c.Type == "" {
@@ -186,13 +186,26 @@ func versionError(v int) error {
 	return fmt.Errorf("version %d is not supported by this kubewarp (it reads version %d); run kubewarp update", v, CurrentVersion)
 }
 
-// checkServer accepts https URLs in printable ASCII without credentials, so what is shown
+// CheckServer accepts https URLs in printable ASCII without credentials, so what is shown
 // before the user confirms is what the clients connect to.
-func checkServer(s string) error {
+func CheckServer(s string) error {
 	u, err := url.Parse(s)
 	bad := strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' })
 	if err != nil || bad || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("invalid server %q (like https://api.example.com:6443)", s)
 	}
 	return nil
+}
+
+// Encode writes a list that Parse reads.
+func Encode(clusters []Cluster) ([]byte, error) {
+	body, err := yaml.Marshal(Profile{Version: CurrentVersion, Clusters: clusters})
+	if err != nil {
+		return nil, err
+	}
+	data := append([]byte("# Cluster list for kubewarp, without logins. Add it with: kw import <this file>\n"), body...)
+	if _, err := Parse(data); err != nil {
+		return nil, err
+	}
+	return data, nil
 }

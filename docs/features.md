@@ -11,7 +11,7 @@ Status: **planned** = designed, not built · **in progress** · **done**.
 |---|---|---|
 | Switch menu | `kw` opens a menu of your clusters in a box: key legend, column headers, `[1]`–`[9]` numbers, name in its colour, status, type, API server. Enter switches. Scrolls when the terminal is too low. | done (status from cache; checks: see below) |
 | Number keys | `1`–`9` switch to the first nine clusters directly. | done |
-| Direct switch | `kw <name>` switches without the menu. | done |
+| Direct switch | `kw <name>` switches without the menu; so does `kw <number>`, with the number from the menu or `kw list`. `kw login`, `kw list` and `kw export` take numbers too. A cluster with exactly that name wins over the number. | done |
 | No cluster | `n` in the menu, or `kw none`, unselects. New shells start with no cluster selected, so `kubectl` cannot hit a forgotten cluster. | done |
 | Current marker | The selected cluster is marked at the start (`▶`) and end (`◀ current`) of its row. | done |
 | Search | `/` filters clusters by name as you type; Enter keeps the filter, Esc clears it. | done |
@@ -31,8 +31,8 @@ Status: **planned** = designed, not built · **in progress** · **done**.
 | Cloud and OIDC logins | EKS (`aws sso login`, `aws login`), GKE (`gcloud auth login`), AKS (`az login`, `azd auth login`, `kubelogin`) and `kubectl oidc-login`, recognised from the kubeconfig. Programs that open a browser by themselves are called only when you switch, never by a check. The menu, `kw list` and the manage details show the login behind the type (`k8s · eks`); the type itself stays `kubernetes`. | experimental: not tested against real clusters |
 | Re-login all expired | `r` in the menu starts the browser logins for every expired cluster at once; results appear as each finishes; quitting the menu cancels them. A login that needs your input (such as a device code) is rerun with the terminal handed over, then the menu returns. | done |
 | Diagnosis | When a cluster is unreachable, kubewarp says why: no network, local endpoint down, DNS, or Teleport VNet state (optional, `diagnostics.teleport`). Reports only; never logs in to Teleport. | done |
-| `kw check` | Check all (or named) clusters now and print the result. | done |
-| `kw login` | Check the current cluster and log in if needed; `--nodes` lists nodes after; `--timeout` for scripts and hooks. Exit codes 0 ok / 1 failed / 2 unreachable / 3 wrong usage or unknown cluster. | done |
+| `kw list` | Check all (or the named) clusters now and list them with status, type, server and detail. Never logs in. `--names` prints only the names, at once. The exit code is 0 whatever the status is. | done |
+| `kw login` | Check the current (or named) cluster and log in if needed; `--nodes` lists nodes after; `--timeout` for scripts and hooks. Exit codes 0 ok / 1 failed / 2 unreachable / 3 wrong usage or unknown cluster. | done |
 
 ## Requirements
 
@@ -63,6 +63,8 @@ warns at the top when a needed tool is missing.
 | MCP entries | Create, rename, delete and type changes do not yet update the Claude MCP kubeconfig lists; that comes with the MCP phase. | planned |
 | Shared cluster list | `kubewarp import <file or https address>`, or in the setup: adds a team's clusters (name, type, API server, colour) after showing them and asking. Only adds: clusters in the list and existing kubeconfigs stay as they are. New clusters get a kubeconfig without a login; OpenShift logs in through the browser on the first switch. No credentials and no switched-off certificate checks in the file; https only. | done |
 | Import | `kubewarp import` takes over an existing setup of `~/.kube/config.*` files, including type, colour and order from the predecessor tool's side files. Lock files, backup copies, reserved names and files that are no kubeconfig are skipped and named. | done |
+| Split a kubeconfig | `kubewarp import ~/.kube/config` lists the clusters of a kubeconfig that holds several. Each one picked gets its own file with only its own login; the original is only read. A file with one cluster works too. Run again, it offers to replace the logins of clusters you have, one by one. The setup offers it for `~/.kube/config`. | done |
+| Export | `kubewarp export <file>` writes a shared cluster list from the clusters you pick or name: names, types, API servers, colours, never logins. | done |
 
 ## AI assistants (MCP)
 
@@ -109,10 +111,10 @@ here; the arrow keys navigate.
 | Config file | `~/.config/kubewarp/config.yaml` for clusters and preferences; versioned schema. | done (clusters, keys) |
 | Key bindings | Every menu action can be bound to your own keys. | done (switch and manage menus) |
 | Config check | `kubewarp config check` (also run by `doctor`): unknown keys, invalid values, missing kubeconfigs, unknown key actions. Normal loading ignores unknown keys so an older kubewarp reads a newer config. | done |
-| Setup | The install script offers it; `kubewarp setup` sets up the shell it is run from (fish, zsh, bash). Six steps (shell, `PATH`, prompt, startup file, clusters, programs), each showing what was checked and what is done. At most three questions: add the install directory to `PATH` (only if missing), prompt style, where the clusters come from (only while the list is empty). Safe to re-run; `--shell` for another shell, `--name` for another command name than `kw`, `--yes` for scripts, `--remove` to undo in every shell. MCP registration follows with the MCP phase. | done (shells) |
+| Setup | The install script offers it; `kubewarp setup` sets up the shell it is run from (fish, zsh, bash). Six steps (shell, `PATH`, prompt, startup file, clusters, programs), each showing what was checked and what is done. At most three questions: add the install directory to `PATH` (only if missing), prompt style, where the clusters come from (only if there are new ones or the list is empty). Safe to re-run; `--shell` for another shell, `--name` for another command name than `kw`, `--yes` for scripts, `--remove` to undo in every shell. MCP registration follows with the MCP phase. | done (shells) |
 | Profiles | `kubewarp setup --profile <file or https address>` sets up the shell and adds a team's shared cluster list. Shared settings and re-applying from a recorded source are planned. | done (cluster list) |
 | Shells | fish, bash, zsh via `kubewarp init <shell> [--name kw]`. | done (menu verified in fish and bash; all three shells by automated end-to-end tests) |
-| Completions | `kw <TAB>`: clusters with API server, `none`, subcommands; cluster names after `login`/`check`, file names after `import`. `kubewarp <TAB>`: all commands and flags. fish, bash, zsh. | done |
+| Completions | `kw <TAB>`: clusters with API server, `none`, subcommands; cluster names after `login`/`list`, file names after `import`/`export`. `kubewarp <TAB>`: all commands and flags. fish, bash, zsh. | done |
 
 ## Updates
 

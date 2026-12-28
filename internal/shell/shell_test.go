@@ -368,7 +368,7 @@ func TestBashCompletion(t *testing.T) {
 		{`kw ""`, "1", "prod,$(touch$IFS$HOME/PWNED),pre*,dev,"},
 		{"kw '*'", "1", ","},
 		{"kw login d", "2", "dev,"},
-		{"kw list d", "2", ","},
+		{"kw list d", "2", "dev,"},
 		{"kw import d", "2", ","}, // left to bash: file names
 	} {
 		if got := complete(tt[0], tt[1]); got != tt[2] {

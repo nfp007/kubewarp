@@ -29,56 +29,93 @@ func printHints(env Env, missing []string) {
 	}
 }
 
-func checkCmd(env Env) *cobra.Command {
-	return &cobra.Command{
-		Use:   "check [name ...]",
-		Short: "Check the login status of all (or the named) clusters now",
-		RunE: func(_ *cobra.Command, args []string) error {
+func listCmd(env Env) *cobra.Command {
+	var names bool
+	c := &cobra.Command{
+		Use:     "list [name]...",
+		Aliases: []string{"ls"},
+		Short:   "Check all (or the named) clusters now and list them",
+		Long: `Ask every cluster (or the named ones) for its status now and list them. It never logs in.
+Instead of a name you can give the number from the # column.
+
+--names prints only the names, without asking the clusters.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
 			p, cfg, err := load(env)
 			if err != nil {
 				return err
 			}
-			targets := cfg.Clusters
-			if len(args) > 0 {
-				targets = nil
-				for _, n := range args {
-					cl, ok := cfg.Find(n)
-					if !ok {
-						return usagef("unknown cluster %q", n)
-					}
-					targets = append(targets, cl)
-				}
-			}
-			chk := newChecker(env, p, cfg)
-			results := make([]status.Entry, len(targets))
-			errs := make([]error, len(targets))
-			var wg sync.WaitGroup
-			for i, cl := range targets {
-				wg.Go(func() { results[i], errs[i] = chk.Check(context.Background(), cl) })
-			}
-			wg.Wait()
-
-			var missing []string
-			tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
-			for i, cl := range targets {
-				st, detail := results[i].State, results[i].Detail
-				if t, ok := check.IsMissingTool(errs[i]); ok {
-					st, detail = "-", t+" not installed"
-					if !slices.Contains(missing, t) {
-						missing = append(missing, t)
-					}
-				} else if errs[i] != nil {
-					st, detail = "-", errs[i].Error()
-				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\n", cl.Name, st, detail)
-			}
-			if err := tw.Flush(); err != nil {
+			only, err := clusterNames(env, cfg, args)
+			if err != nil {
 				return err
 			}
-			printHints(env, missing)
-			return nil
+			wanted := func(name string) bool { return len(only) == 0 || slices.Contains(only, name) }
+			if names {
+				for _, cl := range cfg.Clusters {
+					if wanted(cl.Name) {
+						fmt.Fprintln(env.Stdout, cl.Name)
+					}
+				}
+				return nil
+			}
+			return runList(cmd.Context(), env, p, cfg, wanted)
 		},
 	}
+	c.Flags().BoolVar(&names, "names", false, "print only the names")
+	return c
+}
+
+func runList(ctx context.Context, env Env, p paths.Paths, cfg *config.Config, wanted func(string) bool) error {
+	chk := newChecker(env, p, cfg)
+	rows := buildRows(p, cfg)
+	results := make([]status.Entry, len(rows))
+	errs := make([]error, len(rows))
+	n := 0
+	var wg sync.WaitGroup
+	for i, cl := range cfg.Clusters {
+		if wanted(cl.Name) {
+			n++
+			wg.Go(func() { results[i], errs[i] = chk.Check(ctx, cl) })
+		}
+	}
+	if env.Interactive && n > 0 { // an unreachable cluster takes some seconds
+		fmt.Fprintf(env.Stderr, "checking %s …", plural(n, "cluster"))
+	}
+	wg.Wait()
+	if env.Interactive && n > 0 {
+		fmt.Fprint(env.Stderr, "\r\x1b[K")
+	}
+
+	cur := current(env, p, cfg)
+	var missing []string
+	tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "\t#\tNAME\tSTATUS\tTYPE\tSERVER\tDETAIL")
+	for i, r := range rows {
+		if !wanted(r.Name) {
+			continue
+		}
+		st, detail := results[i].State, results[i].Detail
+		if t, ok := check.IsMissingTool(errs[i]); ok {
+			detail = t + " not installed"
+			if !slices.Contains(missing, t) {
+				missing = append(missing, t)
+			}
+		} else if errs[i] != nil {
+			detail = errs[i].Error()
+		}
+		if st == "" {
+			st = "-"
+		}
+		mark := ""
+		if r.Name == cur {
+			mark = "*"
+		}
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n", mark, i+1, r.Name, st, menu.TypeText(r.Type, r.Login), r.Server, clean.Line(detail))
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	printHints(env, missing)
+	return nil
 }
 
 func loginCmd(env Env) *cobra.Command {
@@ -87,7 +124,8 @@ func loginCmd(env Env) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "login [name]",
 		Short: "Check a cluster (default: the selected one) and log in if the session expired",
-		Long: `Check a cluster and, if its session expired, run the login and check again:
+		Long: `Check a cluster and, if its session expired, run the login and check again.
+Instead of a name you can give its number from kubewarp list.
 
   OpenShift          the browser login, oc login -w
   AWS, Google, Azure the login of the provider's program (aws, gcloud, az, azd, kubelogin)
@@ -109,9 +147,9 @@ Exit codes: 0 ok, 1 authentication failed, 2 cluster unreachable, 3 usage.`,
 			if name == "" {
 				return usagef("no cluster selected; run %s or pass a name", fnName(env))
 			}
-			cl, ok := cfg.Find(name)
-			if !ok {
-				return usagef("unknown cluster %q", name)
+			cl, err := findCluster(env, cfg, name)
+			if err != nil {
+				return err
 			}
 			ctx := context.Background()
 			if timeout > 0 {

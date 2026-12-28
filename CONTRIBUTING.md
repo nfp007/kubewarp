@@ -43,13 +43,14 @@ Versions follow [Semantic Versioning](https://semver.org/), `vMAJOR.MINOR.PATCH`
 | MINOR | new features (`feat:`) | also for breaking changes |
 | PATCH | fixes only (`fix:`) | the same |
 
-Tag and push; CI tests, then a second job builds and publishes the archives. Only that job can
-write to the repository. GitHub refuses to move or delete a `v*` tag, and to delete `main` or
-rewrite its history. Actions are pinned by commit: update the hash and the version comment
-together.
+Tag a commit whose `ci` run passed, and push the tag. The `release` workflow runs the tests and
+waits until the maintainer approves the `release` environment; then a second job builds and
+publishes the archives. Only that job can write to the repository. GitHub refuses to move or
+delete a `v*` tag, and to delete `main` or rewrite its history. Actions are pinned by
+commit: update the hash and the version comment together.
 
 ```sh
-git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z
+git tag -a vX.Y.Z -m "kubewarp vX.Y.Z" && git push origin vX.Y.Z
 ```
 
 ### The release key

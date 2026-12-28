@@ -25,7 +25,7 @@ import (
 // selection code is written there; everything else goes to stderr.
 func shellCmd(env Env) *cobra.Command {
 	return &cobra.Command{
-		Use:                "shell fish|bash|zsh [name | none | subcommand ...]",
+		Use:                "shell fish|bash|zsh [name | number | none | subcommand ...]",
 		Short:              "Backend of the kw shell function",
 		Hidden:             true,
 		DisableFlagParsing: true,
@@ -42,6 +42,10 @@ func shellCmd(env Env) *cobra.Command {
 			switch {
 			case len(args) == 0:
 				return shellMenu(env, sh, openSwitch, "")
+			case slices.Contains([]string{"none", "manage", "new"}, args[0]) && len(args) > 1 &&
+				slices.Contains([]string{"-h", "--help"}, args[1]): // no cobra commands, so no help of their own
+				fmt.Fprint(env.Stderr, shellHelp(fnName(env)))
+				return nil
 			case args[0] == "none":
 				return shellUnselect(env, sh)
 			case slices.Contains([]string{"-h", "--help", "help"}, args[0]):
@@ -61,27 +65,32 @@ func shellCmd(env Env) *cobra.Command {
 				root.SetArgs(args)
 				return root.Execute()
 			case len(args) > 1:
-				return usagef("usage: %s [name | none | manage | new | %s]", fnName(env), joinBar(ksSubcommands))
+				return usagef("usage: %s [name | number | none | manage | new | %s]", fnName(env), joinBar(ksSubcommands))
 			}
 			return shellSelect(env, sh, args[0], false)
 		},
 	}
 }
 
+// ksHelp is what kw help prints. A test compares it with the commands that exist: the first
+// column starts with the command, or with several separated by commas.
 var ksHelp = [][2]string{
 	{"", "menu"},
 	{"<name>", "switch to a cluster (and log in if its session expired)"},
+	{"<number>", "the same, with its number from the list"},
 	{"none", "select no cluster"},
-	{"login [--nodes]", "check the selected cluster, log in if needed"},
-	{"check [name]", "check all (or one) clusters now"},
-	{"list", "clusters with cached status"},
-	{"import [source]", "add new ~/.kube/config.<name> files, or the clusters of a shared list"},
+	{"login [name] [--nodes]", "check the selected (or named) cluster, log in if needed; --nodes lists its nodes"},
+	{"list, ls [name]...", "check all (or the named) clusters now and list them"},
+	{"import [source]", "add new ~/.kube/config.<name> files, a kubeconfig with one or many clusters, or a shared list"},
+	{"export <file> [name]...", "write a cluster list for your team, without logins"},
 	{"doctor", "check the setup (config, oc, kubectl)"},
 	{"setup", "set up your shell, the prompt and the clusters"},
 	{"manage", "add, rename, recolour, reorder, delete clusters"},
 	{"new [name]", "create a cluster (browser login for OpenShift)"},
-	{"update", "update kubewarp to the latest release"},
+	{"update [--check]", "update kubewarp to the latest release; --check only looks"},
 	{"uninstall", "remove kubewarp and its shell setup"},
+	{"version", "show the version"},
+	{"help", "show this help"},
 }
 
 func shellHelp(fn string) string {
@@ -93,6 +102,8 @@ func shellHelp(fn string) string {
 	for _, h := range ksHelp {
 		fmt.Fprintf(&b, "%-*s  %s\n", w, strings.TrimSpace(fn+" "+h[0]), h[1])
 	}
+	fmt.Fprintf(&b, "\n%s <command> --help shows all options.\n", fn)
+	b.WriteString("Only as kubewarp <command>: config check, init, prompt.\n")
 	return b.String()
 }
 
@@ -105,7 +116,7 @@ func fnName(env Env) string {
 	return shell.DefaultFn
 }
 
-var ksSubcommands = []string{"list", "ls", "import", "check", "login", "doctor", "setup", "version", "update", "uninstall"}
+var ksSubcommands = []string{"list", "ls", "import", "export", "login", "doctor", "setup", "version", "update", "uninstall"}
 
 func joinBar(s []string) string {
 	out := ""
@@ -118,24 +129,24 @@ func joinBar(s []string) string {
 	return out
 }
 
-// shellSelect switches to name. certAnswered: the user decided about its certificate in the
+// shellSelect switches to name, or to the cluster with that number. certAnswered: the user decided about its certificate in the
 // menu, so the switch does not ask again.
 func shellSelect(env Env, sh, name string, certAnswered bool) error {
 	p, cfg, err := load(env)
 	if err != nil {
 		return err
 	}
-	cl, ok := cfg.Find(name)
-	if !ok {
-		fn := fnName(env)
-		return usagef("unknown cluster %q (%s list shows them; new kubeconfigs: %s import)", name, fn, fn)
+	cl, err := findCluster(env, cfg, name)
+	if err != nil {
+		return err
 	}
 	path := p.KubeConfig(cl.Name)
 	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("cluster %q: %w", cl.Name, err)
 	}
 	// Before the switch: once selected, any oc or kubectl command would run the program.
-	if cl, ok = allowProgram(env, p, newChecker(env, p, cfg), cl); !ok {
+	cl, ok := allowProgram(env, p, newChecker(env, p, cfg), cl)
+	if !ok {
 		return exitError{check.CodeAuth}
 	}
 	env.Interactive = env.Interactive && !certAnswered

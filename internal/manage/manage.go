@@ -297,10 +297,23 @@ func (s Store) Import(names []string) (importer.Result, error) {
 // AddServer adds a cluster known only by its API server: it writes a kubeconfig without
 // credentials (never over an existing file) and adds cl to the list.
 func (s Store) AddServer(cl config.Cluster, server string) error {
+	return s.AddFile(cl, kubeconfig.ForServer(cl.Name, server))
+}
+
+// SetLogin gives the listed cluster name the login of part.
+func (s Store) SetLogin(name string, part kubeconfig.Part) error {
+	if err := kubeconfig.SetLogin(s.Paths.KubeConfig(name), part); err != nil {
+		return err
+	}
+	return status.Remove(s.Paths.StatusDir(), name)
+}
+
+// AddFile adds the cluster cl with data as its new kubeconfig.
+func (s Store) AddFile(cl config.Cluster, data []byte) error {
 	if err := s.CheckNewName(cl.Name); err != nil {
 		return err
 	}
-	if err := s.CreateFile(cl.Name, kubeconfig.ForServer(cl.Name, server)); err != nil {
+	if err := s.CreateFile(cl.Name, data); err != nil {
 		return err
 	}
 	if err := s.Add(cl); err != nil {

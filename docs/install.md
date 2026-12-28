@@ -71,7 +71,7 @@ checked and what it does:
 | 2. PATH | add kubewarp's directory? Only if `kubewarp` is not in `PATH` | yes |
 | 3. Prompt | how to show the selected cluster (not with Powerlevel10k) | plain, or the installed style |
 | 4. Startup file | – (writes it) | |
-| 5. Clusters | add the kubeconfigs found in `~/.kube`, load a [shared cluster list](#shared-cluster-list), or skip? Only while the cluster list is empty | add those found, else skip |
+| 5. Clusters | add the kubeconfigs found in `~/.kube`, pick from [`~/.kube/config`](../README.md#one-large-kubeconfig), load a [shared cluster list](#shared-cluster-list), or skip? Only if there are new clusters or the cluster list is empty | empty list: add those found, else skip; otherwise skip |
 | 6. Programs | – (shows what is missing and how to install it) | |
 
 `--yes` takes these defaults without asking. A re-run keeps the installed name, guard,
@@ -131,14 +131,15 @@ follow them.
 |---|---|---|
 | startup file of the shell you set up ([table above](#2-set-up-your-shell)) | fish: a file of its own; zsh and bash: one block between markers | file or block removed; in zsh and bash the empty line before the block stays |
 | `~/.config/kubewarp/config.yaml` | the cluster list, only if you add clusters | kept |
-| `~/.kube/config.<name>` | new files for the clusters of a shared list, without a login; existing files are never changed | kept |
+| `~/.kube/config.<name>` | new files for the clusters you add: of a shared list, without a login, or picked from `~/.kube/config`, with their login. An existing file changes only if you add or replace its login that way. `~/.kube/config` is only read | kept |
 | `~/.local/state/kubewarp/none.kubeconfig` | an empty, read-only kubeconfig, selected while no cluster is | kept |
 
-**Read, never changed:**
+**Read** (changed only as the other tables say):
 
 | File | Why |
 |---|---|
 | `~/.kube/config.*` | setup and import: which clusters you have |
+| `~/.kube/config`, or the file you give to `kw import` | setup and import: which clusters are in it; never changed |
 | your fish prompt files, `~/.zshrc` | setup: warn about a cluster that would show twice, detect Powerlevel10k |
 | `~/.claude.json` | the manage menu, if the file exists: which MCP servers use a cluster's kubeconfig (`in MCP`). Only server names and their `KUBECONFIG` are used; nothing of it is stored or sent |
 
@@ -152,7 +153,8 @@ follow them.
 | `~/.cache/kubewarp/status/.lock.*`, `~/.config/kubewarp/config.yaml.lock` | lock files, so that two kubewarp processes do not get in each other's way; at most the time of a login in them |
 | `~/.kube/config.<name>.lock` | for a moment, while kubewarp changes that kubeconfig: the same lock `oc` and `kubectl` use |
 | `~/.config/kubewarp/config.yaml` | you add, change, reorder or delete clusters, or accept a certificate |
-| `~/.kube/config.<name>` | only on your action: a login (`oc` stores the token there), accepting a certificate, adding a shared cluster list, or creating, editing, renaming or deleting the cluster |
+| `~/.kube/config.<name>` | only on your action: a login (`oc` stores the token there), accepting a certificate, adding a shared cluster list or clusters of a large kubeconfig (also their logins), or creating, editing, renaming or deleting the cluster |
+| the file you name in `kw export <file>` | names, types, API servers and colours, no logins; an existing file only with `--force` |
 
 The plain `~/.kube/config` is never changed.
 
@@ -230,6 +232,8 @@ end
 
 ## Import from ~/.kube
 
+For one file with several clusters see [One large kubeconfig](../README.md#one-large-kubeconfig).
+
 `kw import` adds every `~/.kube/config.<name>` file that is not in the list yet. It names the
 files it skips:
 
@@ -243,7 +247,8 @@ files it skips:
 
 ## Shared cluster list
 
-A YAML file with a team's clusters, on disk or behind https:
+A YAML file with a team's clusters, on disk or behind https. `kw export <file>` writes one from
+your own list:
 
 ```yaml
 version: 1
@@ -277,7 +282,7 @@ without a login.
 ## Login programs in a kubeconfig
 
 A kubeconfig can name a program that `oc` and `kubectl` run to log in. kubewarp shows it when
-you import the file (`runs:`) and in the manage menu.
+you import the file (`runs`) and in the manage menu.
 
 | Program | What kubewarp does |
 |---|---|
@@ -297,7 +302,8 @@ yourself with such a file run the program without asking.
 > stand-ins, never against a real cluster of that kind. It may not work.
 
 kubewarp recognises the login program in the kubeconfig and starts the matching login when
-you switch to a cluster you are not logged in to. Give each cluster its own file, then run
+you switch to a cluster you are not logged in to. If the clusters are already in
+`~/.kube/config`, run `kw import ~/.kube/config`. Otherwise give each its own file, then run
 `kw import`:
 
 | Cluster | Create the kubeconfig |

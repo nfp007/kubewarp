@@ -483,7 +483,7 @@ func TestSwitchAsksForProgram(t *testing.T) {
 	if f.run("import"); !strings.Contains(f.stdout.String(), "runs: /tmp/payload one") {
 		t.Errorf("import does not show it:\n%s", f.stdout.String())
 	}
-	f.run("check")
+	f.run("list")
 	refused := func(what string, args ...string) {
 		t.Helper()
 		if code := f.run(args...); code == ExitOK || f.stdout.String() != "" || ran() {
