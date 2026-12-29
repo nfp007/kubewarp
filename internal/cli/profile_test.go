@@ -167,7 +167,7 @@ func TestSetupSymbols(t *testing.T) {
 		if err := os.WriteFile(fc, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		f.stdin = "\n3\n"
+		f.stdin = "\n4\n"
 		if code := f.run("setup"); code != ExitOK || !strings.Contains(f.stderr.String(), want) {
 			t.Errorf("lacks %q: %d\n%s", want, code, f.stderr.String())
 		}

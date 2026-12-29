@@ -54,6 +54,7 @@ func readLine(r io.Reader) {
 // inTerminal hands the terminal to f; then calls done with f's error.
 func (m Model) inTerminal(pause bool, f func(in io.Reader, out io.Writer) error, done func(Model, error) Model) Model {
 	t := &terminalRun{f: f, pause: pause}
+	m.terminals++
 	m.queued = append(m.queued, tea.Exec(t, func(error) tea.Msg {
 		return termDoneMsg{done: func(m Model) Model { return done(m, t.err) }}
 	}))

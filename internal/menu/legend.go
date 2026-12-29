@@ -80,6 +80,7 @@ func (m Model) legend() []cell {
 		add(k, keymap.Rename, "Rename")
 		add(k, keymap.Edit, "Edit raw")
 		add(k, keymap.Delete, "Delete")
+		add(k, keymap.Clone, "Clone")
 		add(k, keymap.New, m.newLabel())
 		add(k, keymap.MoveUp, "Move up")
 		add(k, keymap.MoveDown, "Move down")

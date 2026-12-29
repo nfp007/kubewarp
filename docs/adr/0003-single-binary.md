@@ -23,6 +23,7 @@ a backend service plus a UI client.
    | `internal/kubeconfig` | reads per-cluster kubeconfigs |
    | `internal/importer` | adopts existing kubeconfig files |
    | `internal/profile` | shared cluster lists |
+   | `internal/teamsync` | following shared lists: reading, planning, applying |
    | `internal/manage` | changes to the cluster list and its files |
    | `internal/check` | status checks, logins, certificates, login programs |
    | `internal/tlscert`, `internal/diagnose`, `internal/tools` | certificates, network diagnosis, finding programs |

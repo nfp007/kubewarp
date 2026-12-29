@@ -27,7 +27,7 @@ func (m Model) spin(msg tea.Msg, cmd tea.Cmd) (Model, tea.Cmd) {
 		m.spinning = false
 		m.frame++
 	}
-	if m.spinning || m.done || len(m.busy) == 0 {
+	if m.spinning || m.done || len(m.busy) == 0 && !m.syncing {
 		return m, cmd
 	}
 	m.spinning = true

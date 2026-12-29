@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -369,10 +370,56 @@ func TestBashCompletion(t *testing.T) {
 		{"kw '*'", "1", ","},
 		{"kw login d", "2", "dev,"},
 		{"kw list d", "2", "dev,"},
+		{"kw clone d", "2", "dev,"},
 		{"kw import d", "2", ","}, // left to bash: file names
 	} {
 		if got := complete(tt[0], tt[1]); got != tt[2] {
 			t.Errorf("%s: %q, want %q", tt[0], got, tt[2])
+		}
+	}
+}
+
+// The words after kw sync go to kubewarp, which knows what can follow; add takes files.
+func TestSyncCompletion(t *testing.T) {
+	bin := fakeKubewarp(t, `[ "$1 $2" = "shell complete" ] || exit 0
+[ "$3 $4" = "sync add" ] && exit 0
+shift 2
+sep='	'
+for a; do [ "$a" = --zsh ] && sep=:; done
+printf '<%s>' "$@" | { read -r l; printf 'got-%s%sx\n' "$l" "$sep"; }`)
+	// words typed so far, the last one is completed → what kubewarp was asked for
+	for _, tt := range [][2]string{
+		{"kw sync ", "<sync>"},
+		{"kw sync remove ", "<sync><remove>"},
+		{"kw sync remove x ", "<sync><remove><x>"},
+		{"kw sync list ", "<sync><list>"},
+		{"kw login ", "<2>"},
+		{"kw clone ", "<2>"},
+		{"kw clone prod ", ""}, // the new name
+		{"kw sync add ", ""},
+		{"kw export ", ""},
+	} {
+		for _, sh := range Shells {
+			tt := [2]string{strings.Replace(tt[0], "kw", "ks", 1), tt[1]} // any name works
+			code, err := Init(sh, Options{Fn: "ks", NonePath: "/none"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			words := strings.Fields(tt[0])
+			script := ""
+			switch sh {
+			case "fish":
+				script = "complete -C '" + tt[0] + "'"
+			case "bash":
+				script = fmt.Sprintf("COMP_WORDS=(%s ''); COMP_CWORD=%d; __kubewarp_complete_ks; printf '%%s\n' \"${COMPREPLY[@]}\"", tt[0], len(words))
+			case "zsh":
+				script = fmt.Sprintf("_files() { :; }; _describe() { print -rl -- $items; }; words=(%s ''); CURRENT=%d; __kubewarp_complete_ks", tt[0], len(words)+1)
+			}
+			out := runShell(t, sh, bin, code+script)
+			got := strings.ReplaceAll(out, "<--zsh>", "")
+			if tt[1] == "" && strings.Contains(got, "got-") || tt[1] != "" && !strings.Contains(got, "got-"+tt[1]) {
+				t.Errorf("%s: %q: %q, want %q", sh, tt[0], out, tt[1])
+			}
 		}
 	}
 }

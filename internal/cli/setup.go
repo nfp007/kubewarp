@@ -99,16 +99,21 @@ For a cluster you have, it offers to add or replace the login; --yes never repla
 With a shared cluster list, a file or an https address, for example one your team keeps
 (kubewarp export writes it): add its clusters. It shows the clusters and asks first.
 Clusters you have and existing kubeconfigs are never changed; new ones get a kubeconfig
-without a login. The list:
+without credentials, and with the login method that the list names, if any. The clusters are
+then your own; to follow the list instead, use kubewarp sync add. The list:
 
-  version: 1
+  version: 2
+  id: example-team-4m2x8c      # both IDs: written by kubewarp export, never change them
   clusters:
-    - name: prod
+    - id: prod-7k3f9a
+      name: prod
       server: https://api.prod.example.com:6443
       type: openshift    # or kubernetes; guessed from the server if missing
-      color: red         # optional
+      color: red         # optional, as are description, labels, ca, insecure, login
 
-It must not contain credentials, and it cannot switch certificate checks off.`,
+It must not contain credentials or commands. It can switch certificate checks off for a
+cluster (insecure: true), which is shown before you are asked. Lists of version 1 have no
+IDs and only name, server, type and colour.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			p, cfg, err := load(env)

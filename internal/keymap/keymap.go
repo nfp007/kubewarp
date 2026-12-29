@@ -36,6 +36,7 @@ const (
 	Rename   = "rename"
 	Edit     = "edit"
 	Delete   = "delete"
+	Clone    = "clone"
 	New      = "new"
 	MoveUp   = "move-up"
 	MoveDown = "move-down"
@@ -76,6 +77,7 @@ var Defaults = map[string]map[string][]string{
 		Rename:   {"r"},
 		Edit:     {"e"},
 		Delete:   {"d"},
+		Clone:    {"p"},
 		New:      {"n"},
 		Relogin:  {"l"},
 		MoveUp:   {"k", "K"},
@@ -85,6 +87,10 @@ var Defaults = map[string]map[string][]string{
 		Quit:     {"ctrl+c"},
 	},
 }
+
+// added are the actions that got default keys after people could bind keys themselves: a
+// key that the user has given to another action stays there, without a warning.
+var added = map[string][]string{MenuManage: {Clone}} // 0.7.0
 
 // Map is the active binding of one menu.
 type Map struct {
@@ -112,6 +118,19 @@ func Build(menu string, overrides map[string][]string) (Map, []error) {
 			continue
 		}
 		byAction[a] = slices.Clone(overrides[a])
+	}
+	for _, a := range added[menu] {
+		if _, own := overrides[a]; own {
+			continue
+		}
+		byAction[a] = slices.DeleteFunc(byAction[a], func(key string) bool {
+			for other, keys := range overrides {
+				if _, known := defaults[other]; known && slices.Contains(keys, key) {
+					return true
+				}
+			}
+			return false
+		})
 	}
 	byKey := map[string]string{}
 	for _, a := range sortedKeys(byAction) {

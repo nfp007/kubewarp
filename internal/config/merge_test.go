@@ -137,3 +137,81 @@ func TestSaveKeepsSymlink(t *testing.T) {
 		}
 	}
 }
+
+const synced = `version: 1
+sync:
+    mode: on # all lists
+    later: x
+sources:
+    # the team's
+    - id: team-222222
+      from: /srv/team.yaml
+      branch: main
+      mode: off
+clusters:
+    # first
+    - {name: a, type: openshift, id: a-222222, source: team-222222, note: one}
+    # second
+    - {name: b, type: kubernetes, id: b-222222, source: team-222222, note: two, labels: {env: dev}}
+    - name: mine
+      type: kubernetes
+`
+
+func TestSaveSync(t *testing.T) {
+	if got := save(t, synced, func(c *Config) {
+		if c.Sync.Mode != SyncOn || c.ModeOf(c.Sources[0]) != SyncOff {
+			t.Errorf("modes: %q %q", c.Sync.Mode, c.Sources[0].Mode)
+		}
+	}); got != synced {
+		t.Errorf("changed:\n%s", got)
+	}
+	// Swapped names: comments and unknown keys stay with their cluster.
+	got := save(t, synced, func(c *Config) { c.Clusters[0].Name, c.Clusters[1].Name = "b", "a" })
+	for _, want := range []string{
+		"# first\n    - {name: b, type: openshift, id: a-222222, source: team-222222, note: one}",
+		"# second\n    - {name: a, type: kubernetes, id: b-222222, source: team-222222, note: two, labels: {env: dev}}",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q:\n%s", want, got)
+		}
+	}
+	got = save(t, synced, func(c *Config) {
+		c.Sync.Mode = SyncOff
+		c.Sources[0].Mode = ""
+		c.Sources[0].Deleted = []Deleted{{"x-222222", "x"}}
+		c.Clusters[1].Source, c.Clusters[1].Labels = "", nil
+		c.Sources = append(c.Sources, Source{ID: "two-222222", From: "/x", Mode: SyncOn})
+	})
+	for _, want := range []string{"# all lists", "later: x", "# the team's", "branch: main", "id: x-222222", "note: two", "# second"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q:\n%s", want, got)
+		}
+	}
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte(got), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Sync.Mode != SyncOff || c.ModeOf(c.Sources[0]) != SyncOff || c.ModeOf(c.Sources[1]) != SyncOn || c.Clusters[1].Source != "" || c.Clusters[1].Labels != nil {
+		t.Errorf("read back: %+v", c)
+	}
+}
+
+func TestSyncValidate(t *testing.T) {
+	for _, change := range []func(c *Config){
+		func(c *Config) { c.Sync.Mode = "sometimes" },
+		func(c *Config) { c.Sources = []Source{{ID: "a", From: "/x", Mode: "x"}} },
+		func(c *Config) { c.Sources = []Source{{ID: "../a", From: "/x"}} },
+		func(c *Config) { c.Sources = []Source{{ID: "a"}} },
+		func(c *Config) { c.Sources = []Source{{ID: "a", From: "/x"}, {ID: "a", From: "/y"}} },
+	} {
+		c := New()
+		change(c)
+		if c.Validate() == nil {
+			t.Errorf("accepted: %+v", c)
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -37,6 +38,13 @@ type Row struct {
 	// Login names how a Kubernetes cluster is logged in to (eks, gke, aks, oidc); "" =
 	// not known. Shown behind the type.
 	Login string
+	// ID is what a cluster of a shared list keeps when it gets another name; "" = one of the
+	// user's own.
+	ID string
+	// Gone: it was removed while the menu is open. The row stays, so that no other row moves
+	// to its place, but nothing can be done with it.
+	Gone bool
+	was  []string // names it had since the menu opened: a search still finds it
 }
 
 // Outcome kinds.
@@ -50,6 +58,7 @@ const (
 type Result struct {
 	Kind string
 	Name string // for Selected
+	ID   string // of its row: by now the name can be that of another cluster
 	// CurrentChanged is set when the manage screen renamed or deleted the selected
 	// cluster; Current is its new name ("" = deleted).
 	CurrentChanged bool
@@ -80,6 +89,8 @@ type Ops struct {
 	// certificate shown (identified by its fingerprint). Both nil: Enter just switches.
 	Cert        func(ctx context.Context, name string) CertPrompt
 	ResolveCert func(ctx context.Context, name, action, id string) error
+	// Sync brings the list up to date while the menu is open; nil: nothing to do.
+	Sync *Sync
 }
 
 // CertPrompt is the certificate dialog of a cluster.
@@ -115,6 +126,7 @@ const (
 type resultMsg struct {
 	name, state, detail string
 	needsTerminal       bool
+	run                 int // see Model.runs
 }
 
 // Model is the menu state.
@@ -148,6 +160,15 @@ type Model struct {
 	unlisted       int // kubeconfig files not in the list (manage screen)
 	queued         []tea.Cmd
 	currentChanged bool
+	// Background checks and logins get a number; only the result of the last one of a name
+	// counts. 0 is the first check.
+	runs    map[string]int
+	lastRun int
+	// The sync: the lists are being read; they are, but not applied yet; what it said.
+	syncing, toApply bool
+	notes            []string
+	terminals        int  // terminal actions queued or running
+	certRead         bool // the certificate for a dialog is being read
 	// Terminal size (0 = unknown: no height limit, width fits the content) and the
 	// first visible row when the list scrolls.
 	width, height, offset int
@@ -165,7 +186,8 @@ func New(rows []Row, current string, keys keymap.Map, ops *Ops) Model {
 			m.busy[r.Name] = busyCheck
 		}
 	}
-	m.spinning = len(m.busy) > 0 // Init starts it
+	m.syncing = ops != nil && ops.Sync != nil
+	m.spinning = len(m.busy) > 0 || m.syncing // Init starts it
 	return m
 }
 
@@ -213,7 +235,7 @@ func (m Model) at() (entry, bool) {
 // focus puts the cursor on the named cluster (if shown).
 func (m Model) focus(name string) Model {
 	for i, e := range m.entries() {
-		if m.rows[e.row].Name == name {
+		if r := m.rows[e.row]; r.Name == name && !r.Gone {
 			m.cursor = i
 			return m
 		}
@@ -227,7 +249,7 @@ func (m Model) visible() []int {
 	var idx []int
 	f := strings.ToLower(m.filter)
 	for i, r := range m.rows {
-		if strings.Contains(strings.ToLower(r.Name), f) {
+		if slices.ContainsFunc(append([]string{r.Name}, r.was...), func(n string) bool { return strings.Contains(strings.ToLower(n), f) }) {
 			idx = append(idx, i)
 		}
 	}
@@ -237,6 +259,9 @@ func (m Model) visible() []int {
 func (m Model) finish(r Result) Model {
 	if m.currentChanged {
 		r.CurrentChanged, r.Current = true, m.current
+	}
+	if r.Kind == Selected {
+		r.ID = m.row(r.Name).ID
 	}
 	m.result, m.done = r, true
 	return m
@@ -271,6 +296,9 @@ func (m Model) Handle(key string) Model {
 	case keymap.Switch:
 		if e, ok := m.at(); ok {
 			r := m.rows[e.row]
+			if r.Gone {
+				return m.fail(errGone(r.Name))
+			}
 			if (r.State == "untrusted" || r.State == "insecure") && m.busy[r.Name] == "" && m.ops != nil && m.ops.Cert != nil && m.ops.ResolveCert != nil {
 				return m.readCert(r.Name)
 			}
@@ -291,6 +319,9 @@ func (m Model) Handle(key string) Model {
 	default:
 		for i := 1; i <= 9; i++ {
 			if a == keymap.Jump(i) && i <= len(m.rows) {
+				if m.rows[i-1].Gone {
+					return m.fail(errGone(m.rows[i-1].Name))
+				}
 				return m.finish(Result{Kind: Selected, Name: m.rows[i-1].Name})
 			}
 		}
@@ -367,16 +398,16 @@ func (m Model) handleSearch(key string) Model {
 }
 
 func (m Model) run(name, kind string) tea.Cmd {
-	ops := m.ops
+	ops, id := m.ops, m.runs[name]
 	if kind == busyLogin {
 		return func() tea.Msg {
 			state, detail, tty := ops.Login(ops.Ctx, name)
-			return resultMsg{name: name, state: state, detail: detail, needsTerminal: tty}
+			return resultMsg{name: name, state: state, detail: detail, needsTerminal: tty, run: id}
 		}
 	}
 	return func() tea.Msg {
 		state, detail := ops.Check(ops.Ctx, name)
-		return resultMsg{name: name, state: state, detail: detail}
+		return resultMsg{name: name, state: state, detail: detail, run: id}
 	}
 }
 
@@ -408,9 +439,10 @@ func (t *terminalLogin) Run() error {
 // loginInTerminal returns the command that hands the terminal to the login of name; reason
 // says why it needs it.
 func (m Model) loginInTerminal(name, reason string) tea.Cmd {
+	id := m.runs[name]
 	t := &terminalLogin{ctx: m.ops.Ctx, name: name, reason: reason, f: m.ops.LoginTerminal}
 	return tea.Exec(t, func(error) tea.Msg {
-		return resultMsg{name: name, state: t.state, detail: t.detail}
+		return resultMsg{name: name, state: t.state, detail: t.detail, run: id}
 	})
 }
 
@@ -424,6 +456,10 @@ func (m Model) Init() tea.Cmd {
 		if m.busy[r.Name] == busyCheck {
 			cmds = append(cmds, m.run(r.Name, busyCheck))
 		}
+	}
+	if m.syncing {
+		read := m.ops.Sync.Read
+		cmds = append(cmds, func() tea.Msg { read(); return syncReadMsg{} })
 	}
 	return tea.Batch(cmds...)
 }
@@ -444,7 +480,7 @@ func (m Model) Apply(name, state, detail string) Model {
 	rows := make([]Row, len(m.rows))
 	copy(rows, m.rows)
 	for i := range rows {
-		if rows[i].Name != name {
+		if rows[i].Name != name || rows[i].Gone {
 			continue
 		}
 		rows[i].Detail = detail
@@ -467,6 +503,11 @@ func (m Model) WithTitle(t string) Model {
 // Update implements tea.Model.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
+	if next.toApply && next.idle() {
+		var more tea.Cmd
+		next, more = next.applySync().drain()
+		cmd = tea.Batch(cmd, more)
+	}
 	next, cmd = next.spin(msg, cmd)
 	next.offset = next.windowStart(next.listRows())
 	return next, cmd
@@ -476,14 +517,21 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+	case syncReadMsg:
+		m.syncing, m.toApply = false, true
 	case resultMsg:
+		if msg.run != m.runs[msg.name] {
+			return m, nil // of an earlier cluster or server
+		}
 		if msg.needsTerminal && m.ops != nil && m.ops.LoginTerminal != nil {
 			return m, m.loginInTerminal(msg.name, msg.detail) // row stays busy with the login
 		}
 		return m.Apply(msg.name, msg.state, msg.detail), nil
 	case termDoneMsg:
+		m.terminals--
 		m = msg.done(m)
 	case certMsg:
+		m.certRead = false
 		if m.dialog == nil && !m.done {
 			m = m.certDialog(msg.name, msg.prompt)
 		}
@@ -541,6 +589,7 @@ func Run(m Model) (Result, error) {
 // dialog opens when it arrives.
 func (m Model) readCert(name string) Model {
 	ctx, read := m.ctx(), m.ops.Cert
+	m.certRead = true
 	m.flash, m.flashErr = "reading the server certificate of "+name+" …", false
 	m.queued = append(m.queued, func() tea.Msg { return certMsg{name: name, prompt: read(ctx, name)} })
 	return m

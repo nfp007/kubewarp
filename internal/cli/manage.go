@@ -122,6 +122,8 @@ func newManager(env Env, p paths.Paths, store manage.Store, chk *check.Checker) 
 		Rename:    store.Rename,
 		Delete:    store.Delete,
 		Move:      store.Move,
+		Clone:     store.Clone,
+		CloneName: store.CloneName,
 		Dangling:  store.Dangling,
 		Relink: func(name, target string) error {
 			return store.Relink(name, expandHome(env, target))
@@ -141,7 +143,11 @@ func newManager(env Env, p paths.Paths, store manage.Store, chk *check.Checker) 
 				return "", ""
 			}
 			te := termEnv(in, out)
-			if runLogin(ctx, te, p, cfg, cl) == check.CodeOK {
+			if cl, err = choose(p, cl); err != nil {
+				fmt.Fprintln(out, err)
+				return "", ""
+			}
+			if runLogin(ctx, te, p, cfg, cl, nil) == check.CodeOK {
 				fmt.Fprintln(out)
 				showNodes(te, p, cl)
 			}
@@ -241,7 +247,7 @@ func createCluster(ctx context.Context, env Env, p paths.Paths, store manage.Sto
 		if err != nil {
 			return err
 		}
-		if runLogin(ctx, env, p, cfg, cl) != check.CodeOK {
+		if runLogin(ctx, env, p, cfg, cl, nil) != check.CodeOK {
 			return errors.New("the login did not succeed")
 		}
 		fmt.Fprintf(out, "✓ created %s (%s)\n", menu.ColorStyle(nc.Color).Render(nc.Name), nc.Type)

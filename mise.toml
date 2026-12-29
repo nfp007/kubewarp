@@ -27,11 +27,21 @@ run = "go test ./..."
 description = "Run unit tests with the race detector (needs a C compiler)"
 run = "CGO_ENABLED=1 go test -race ./..."
 
+[tasks.e2e]
+description = "Test kw sync against nginx in a container (needs Docker, about a minute)"
+run = '''
+KUBEWARP_E2E_NAME="kubewarp-e2e-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+export KUBEWARP_E2E_NAME
+trap 'docker rm --force --volumes "$KUBEWARP_E2E_NAME" >/dev/null 2>&1 || true' EXIT
+trap 'exit 130' INT TERM HUP
+go test -tags e2e -count=1 -timeout 15m -v ./e2e
+'''
+
 [tasks.lint]
 description = "Lint Go code and shell scripts"
 run = [
   "go mod tidy -diff",
-  "golangci-lint run",
+  "golangci-lint run --build-tags e2e",
   "shellcheck scripts/*.sh",
   "shfmt -d -i 2 -ci scripts",
 ]

@@ -58,6 +58,7 @@ config, and that function calls the binary and exports `KUBECONFIG` from its out
 | `~/.config/kubewarp/config.yaml` | Clusters (type, colour, order, accepted certificates and login programs), key bindings, diagnostics. Schema has a `version:` field. |
 | `~/.cache/kubewarp/status/<name>.json` | Last known status per cluster: time, state (`valid`, `expired`, `reachable`, `trusted`, `insecure`, `untrusted`, `unreachable`, `broken`), detail. |
 | `~/.local/state/kubewarp/none.kubeconfig` | Placeholder kubeconfig for "no cluster selected". |
+| `~/.local/state/kubewarp/sync/`, `archive/` | What was last applied of each shared list, and archived kubeconfigs ([ADR 0005](0005-team-sync.md)). |
 
 All paths follow `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` on Linux and macOS.
 `KUBEWARP_KUBE_DIR` overrides `~/.kube`.
@@ -102,7 +103,8 @@ so later updates re-apply it. Organisations keep their profile in their own repo
 kubewarp itself ships no organisation-specific data.
 
 Built so far: the cluster list (`kubewarp import <file or URL>` and `setup --profile`). It
-only adds clusters. The allowlist, diagnostics and the recorded source follow.
+only adds clusters. The recorded source became `kubewarp sync`
+([ADR 0005](0005-team-sync.md)). The allowlist and diagnostics follow.
 
 ### Updates
 

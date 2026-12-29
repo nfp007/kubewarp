@@ -53,7 +53,10 @@ end
 complete -c %[1]s -e
 complete -c %[1]s -f -n '__fish_is_first_arg' -a '(command kubewarp shell complete 1 2>/dev/null)'
 complete -c %[1]s -F -n '__fish_seen_subcommand_from import export'
-complete -c %[1]s -f -n '__fish_seen_subcommand_from login list ls' -a '(command kubewarp shell complete 2 2>/dev/null)'
+complete -c %[1]s -f -n '__fish_seen_subcommand_from sync; and not __fish_seen_subcommand_from add; and not __fish_is_first_arg' -a '(command kubewarp shell complete sync (commandline -opc)[3..-1] 2>/dev/null)'
+complete -c %[1]s -F -n '__fish_seen_subcommand_from sync; and __fish_seen_subcommand_from add'
+complete -c %[1]s -f -n '__fish_seen_subcommand_from login list ls; and not __fish_seen_subcommand_from sync clone' -a '(command kubewarp shell complete 2 2>/dev/null)'
+complete -c %[1]s -f -n '__fish_seen_subcommand_from clone; and test (count (commandline -opc)) -eq 2' -a '(command kubewarp shell complete 2 2>/dev/null)'
 if not set -q KUBEWARP_CLUSTER
     set -gx KUBECONFIG %[2]s
 end
@@ -116,15 +119,21 @@ fi
 		if sh == "bash" {
 			fmt.Fprintf(&b, `__kubewarp_complete_%[1]s() {
   local pos=$COMP_CWORD
-  [ "$pos" -gt 2 ] && return 0
-  [ "$pos" -eq 2 ] && case "${COMP_WORDS[1]}" in login|list|ls) ;; *) return 0 ;; esac
-  # No candidates (import, export): bash completes file names, see "-o default".
+  local -a args
+  args=("$pos")
+  if [ "$pos" -ge 2 ] && [ "${COMP_WORDS[1]}" = sync ]; then
+    args=(sync "${COMP_WORDS[@]:2:$((pos - 2))}")
+  else
+    [ "$pos" -gt 2 ] && return 0
+    [ "$pos" -eq 2 ] && case "${COMP_WORDS[1]}" in login|list|ls|clone) ;; *) return 0 ;; esac
+  fi
+  # No candidates (import, export, sync add): bash completes file names, see "-o default".
   # Not compgen -W: it would run code in the words.
   local cur="${COMP_WORDS[COMP_CWORD]}" word rest
   COMPREPLY=()
   while IFS=$'\t' read -r word rest; do
     [ -n "$word" ] && [ "${word:0:${#cur}}" = "$cur" ] && COMPREPLY+=("$word")
-  done <<<"$(command kubewarp shell complete "$pos" 2>/dev/null)"
+  done <<<"$(command kubewarp shell complete "${args[@]}" 2>/dev/null)"
 }
 complete -o default -F __kubewarp_complete_%[1]s %[1]s
 `, o.Fn)
@@ -135,9 +144,15 @@ complete -o default -F __kubewarp_complete_%[1]s %[1]s
     _files
     return
   fi
-  if (( CURRENT == 2 )); then
+  if (( CURRENT == 4 )) && [[ $words[2] == sync && $words[3] == add ]]; then
+    _files
+    return
+  fi
+  if (( CURRENT >= 3 )) && [[ $words[2] == sync ]]; then
+    items=("${(@f)$(command kubewarp shell complete sync "${(@)words[3,CURRENT-1]}" --zsh 2>/dev/null)}")
+  elif (( CURRENT == 2 )); then
     items=("${(@f)$(command kubewarp shell complete 1 --zsh 2>/dev/null)}")
-  elif (( CURRENT == 3 )) && [[ $words[2] == (login|list|ls) ]]; then
+  elif (( CURRENT == 3 )) && [[ $words[2] == (login|list|ls|clone) ]]; then
     items=("${(@f)$(command kubewarp shell complete 2 --zsh 2>/dev/null)}")
   fi
   (( ${#items} )) && _describe 'cluster' items

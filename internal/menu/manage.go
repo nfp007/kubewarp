@@ -27,6 +27,9 @@ type Manager struct {
 	Rename    func(oldName, newName string) error
 	Delete    func(name string) error
 	Move      func(name string, delta int) error
+	// Clone copies name as newName, with or without its login; CloneName suggests a name.
+	Clone     func(name, newName string, withLogin bool) error
+	CloneName func(name string) string
 	Dangling  func(name string) bool
 	Relink    func(name, target string) error
 	// Unlisted returns the kubeconfig files in the kube dir that the list does not have
@@ -160,6 +163,9 @@ func (m Model) handleManage(key string) Model {
 		return m
 	}
 	name := m.rows[e.row].Name
+	if m.rows[e.row].Gone {
+		return m.fail(errGone(name))
+	}
 	if m.mgr.Dangling(name) && !slices.Contains([]string{keymap.Edit, keymap.Delete, keymap.MoveUp, keymap.MoveDown}, a) {
 		return m.fail(fmt.Errorf("%s is a broken link: only [%s] relink and [%s] delete",
 			name, keyLabel(m.mkeys.First(keymap.Edit)), keyLabel(m.mkeys.First(keymap.Delete))))
@@ -183,6 +189,11 @@ func (m Model) handleManage(key string) Model {
 			return m.askRelink(name)
 		}
 		return m.edit(name)
+	case keymap.Clone:
+		if m.busy[name] == busyLogin {
+			return m.fail(fmt.Errorf("%s is being logged in; clone it when that is done", name))
+		}
+		return m.askClone(name)
 	case keymap.Delete:
 		if m.busy[name] != "" {
 			return m.fail(fmt.Errorf("%s is being checked or logged in; delete it when that is done", name))
@@ -227,13 +238,14 @@ func (m Model) recheck(name string) Model {
 	}
 	busy[name] = busyCheck
 	m.busy = busy
+	m = m.newRun(name)
 	m.queued = append(m.queued, m.run(name, busyCheck))
 	return m
 }
 
 func (m Model) row(name string) Row {
 	for _, r := range m.rows {
-		if r.Name == name {
+		if r.Name == name && !r.Gone {
 			return r
 		}
 	}
@@ -337,6 +349,35 @@ func (m Model) askRename(name string) Model {
 			return m.reload(v).say("%s → %s", name, v), nil
 		},
 	})
+}
+
+func (m Model) askClone(name string) Model {
+	var askName dialog
+	askName = dialog{
+		title: "Clone " + name + ": new name", input: true, value: m.mgr.CloneName(name), hint: "letters, digits, . _ -",
+		apply: func(m Model, v string) (Model, error) {
+			v = strings.TrimSpace(v)
+			if err := m.mgr.CheckName(v); err != nil {
+				return m, err
+			}
+			back := askName
+			back.value = v
+			return m.open(dialog{
+				title: "Clone " + name + " as " + v + ": login", back: &back,
+				options: []option{
+					{value: "", label: "log in separately", style: plain},
+					{value: "copy", label: "copy the login", style: plain},
+				},
+				apply: func(m Model, login string) (Model, error) {
+					if err := m.mgr.Clone(name, v, login != ""); err != nil {
+						return m, err
+					}
+					return m.reload(v).recheck(v).say("%s is a copy of %s and your own cluster", v, name), nil
+				},
+			}), nil
+		},
+	}
+	return m.open(askName)
 }
 
 func (m Model) askDelete(name string) Model {

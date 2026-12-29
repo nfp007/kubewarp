@@ -10,8 +10,10 @@ import (
 // Keys this version writes. One that is missing in the new config was removed; any other
 // key in the file belongs to the user or a newer version and stays.
 var (
-	rootKeys    = []string{"version", "clusters", "keys", "diagnostics"}
-	clusterKeys = []string{"name", "type", "color", "trusted", "insecure", "program"}
+	rootKeys    = []string{"version", "clusters", "keys", "diagnostics", "sync", "sources"}
+	clusterKeys = []string{"name", "type", "color", "trusted", "insecure", "program", "id", "source", "clone", "unused", "description", "labels"}
+	sourceKeys  = []string{"id", "from", "branch", "path", "profile", "endpoint", "mode", "deleted"}
+	syncKeys    = []string{"mode"}
 	diagKeys    = []string{"probeURL", "teleport"}
 )
 
@@ -25,13 +27,17 @@ func merge(old, data []byte) (merged []byte, ok bool) {
 		return nil, false
 	}
 	from, to := was.Content[0], now.Content[0]
-	if a, b := value(from, "clusters"), value(to, "clusters"); a != nil && b != nil && a.Kind == yaml.SequenceNode {
-		mergeClusters(a, b)
-		remove(to, "clusters")
-		mergeMap(from, to, slices.DeleteFunc(slices.Clone(rootKeys), func(k string) bool { return k == "clusters" }))
-	} else {
-		mergeMap(from, to, rootKeys)
+	keys := slices.Clone(rootKeys)
+	for list, known := range map[string][]string{"clusters": clusterKeys, "sources": sourceKeys} {
+		a, b := value(from, list), value(to, list)
+		if a == nil || b == nil || a.Kind != yaml.SequenceNode {
+			continue
+		}
+		mergeList(a, b, known)
+		remove(to, list)
+		keys = slices.DeleteFunc(keys, func(k string) bool { return k == list })
 	}
+	mergeMap(from, to, keys)
 	merged, err := yaml.Marshal(&was)
 	if err != nil {
 		return nil, false
@@ -55,18 +61,29 @@ func normal(data []byte) []byte {
 	return out
 }
 
-// mergeClusters makes the list was equal to now. Entries are found by name; one with a
-// new name is taken for the one it replaces at the same place (renamed).
-func mergeClusters(was, now *yaml.Node) {
+// mergeList makes the list was equal to now. Entries are found by their ID, which stays
+// when names change or are swapped, else by name; one with a new name is taken for the one
+// it replaces at the same place (renamed).
+func mergeList(was, now *yaml.Node, known []string) {
 	entries := slices.Clone(was.Content)
-	name := func(n *yaml.Node) string {
-		if v := value(n, "name"); v != nil {
+	str := func(n *yaml.Node, key string) string {
+		if v := value(n, key); v != nil {
 			return v.Value
 		}
 		return ""
 	}
-	find := func(list []*yaml.Node, want string) *yaml.Node {
-		i := slices.IndexFunc(list, func(n *yaml.Node) bool { return name(n) == want })
+	find := func(list []*yaml.Node, n *yaml.Node) *yaml.Node {
+		if id := str(n, "id"); id != "" {
+			if i := slices.IndexFunc(list, func(e *yaml.Node) bool {
+				return str(e, "id") == id && str(e, "source") == str(n, "source")
+			}); i >= 0 {
+				return list[i]
+			}
+		}
+		// By name only if the IDs do not say that it is another one.
+		i := slices.IndexFunc(list, func(e *yaml.Node) bool {
+			return str(e, "name") == str(n, "name") && (str(e, "id") == "" || str(n, "id") == "" || str(e, "id") == str(n, "id"))
+		})
 		if i < 0 {
 			return nil
 		}
@@ -77,15 +94,15 @@ func mergeClusters(was, now *yaml.Node) {
 	}
 	out := make([]*yaml.Node, 0, len(now.Content))
 	for i, n := range now.Content {
-		e := find(entries, name(n))
-		if e == nil && len(entries) == len(now.Content) && find(now.Content, name(entries[i])) == nil {
+		e := find(entries, n)
+		if e == nil && str(n, "id") == "" && len(entries) == len(now.Content) && find(now.Content, entries[i]) == nil {
 			e = entries[i]
 		}
 		if e == nil || e.Kind != yaml.MappingNode {
 			out = append(out, n)
 			continue
 		}
-		mergeMap(e, n, clusterKeys)
+		mergeMap(e, n, known)
 		out = append(out, e)
 	}
 	was.Content = out
@@ -111,6 +128,10 @@ func mergeMap(was, now *yaml.Node, known []string) {
 		}
 		if k == "diagnostics" && o.Kind == yaml.MappingNode {
 			mergeMap(o, v, diagKeys)
+			continue
+		}
+		if k == "sync" && o.Kind == yaml.MappingNode {
+			mergeMap(o, v, syncKeys)
 			continue
 		}
 		v.HeadComment, v.LineComment, v.FootComment = o.HeadComment, o.LineComment, o.FootComment

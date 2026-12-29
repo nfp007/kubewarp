@@ -131,6 +131,9 @@ func pad(s string, w int) string {
 }
 
 func (m Model) stateText(r Row) string {
+	if r.Gone {
+		return "removed"
+	}
 	switch m.busy[r.Name] {
 	case busyLogin:
 		return "login"
@@ -150,13 +153,16 @@ func (m Model) stateText(r Row) string {
 // else its place, then the state.
 func (m Model) stateSegs(r Row, colored bool) []seg {
 	icon := seg{style: plain, text: " "}
-	if m.busy[r.Name] != "" {
+	if m.busy[r.Name] != "" && !r.Gone {
 		icon = seg{yellow, m.spinner(), true}
 	}
 	return []seg{icon, {m.stateStyle(r), " " + pad(m.stateText(r), stateWidth-2), colored}}
 }
 
 func (m Model) stateStyle(r Row) lipgloss.Style {
+	if r.Gone {
+		return dim
+	}
 	switch m.busy[r.Name] {
 	case busyLogin:
 		return warn
@@ -245,7 +251,7 @@ func (m Model) innerWidth() int {
 // least three rows, the legend is left out.
 func (m Model) head() []string {
 	full := m.headLines(true)
-	if m.height > 0 && m.height-len(full)-4 < min(len(m.entries()), 3) {
+	if m.height > 0 && m.height-len(full)-len(m.notes)-4 < min(len(m.entries()), 3) {
 		return m.headLines(false)
 	}
 	return full
@@ -268,10 +274,10 @@ func (m Model) headLines(withLegend bool) []string {
 }
 
 // free is the number of lines left for the list (and the pane) on a terminal of known
-// height: two border lines, the head, the flash/detail line and one line kept free so
+// height: two border lines, the head, the notes of a sync, the flash/detail line and one line kept free so
 // the inline view never fills the whole terminal.
 func (m Model) free() int {
-	return m.height - 2 - len(m.head()) - 1 - 1
+	return m.height - 2 - len(m.head()) - len(m.notes) - 1 - 1
 }
 
 // paneSide reports whether the detail pane sits beside the list.
@@ -337,10 +343,15 @@ func (m Model) Render() string {
 	if len(es) > rows {
 		label = fmt.Sprintf("%d–%d of %d", start+1, min(start+rows, len(es)), len(es))
 	}
+	if s := m.syncLabel(); s != "" && label != "" {
+		label += " · " + s
+	} else if s != "" {
+		label = s
+	}
 	lines := m.head()
 	title := m.title
 	if m.screen == screenManage && m.paneSide() {
-		left := append(slices.Clone(lines), list...)
+		left := slices.Concat(lines, list, m.noteLines())
 		if f := m.flashLine(); f != "" {
 			left = append(left, f)
 		}
@@ -361,6 +372,7 @@ func (m Model) Render() string {
 			}
 		}
 	}
+	lines = append(lines, m.noteLines()...)
 	if f := m.flashLine(); f != "" {
 		lines = append(lines, f)
 	}

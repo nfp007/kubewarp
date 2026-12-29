@@ -148,6 +148,8 @@ func newRoot(env Env) *cobra.Command {
 		initCmd(env),
 		importCmd(env),
 		exportCmd(env),
+		syncCmd(env),
+		cloneCmd(env),
 		listCmd(env),
 		loginCmd(env),
 		doctorCmd(env),
@@ -232,6 +234,9 @@ func buildRows(p paths.Paths, cfg *config.Config) []menu.Row {
 	out := make([]menu.Row, 0, len(cfg.Clusters))
 	for _, cl := range cfg.Clusters {
 		r := menu.Row{Name: cl.Name, Color: cl.ColorOf(), Type: cl.Type, Stale: true}
+		if ofList(cl) {
+			r.ID = cl.Source + "/" + cl.ID
+		}
 		info, err := kubeconfig.Read(p.KubeConfig(cl.Name))
 		if err == nil {
 			r.Server = clean.Line(info.Server)

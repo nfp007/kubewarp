@@ -59,3 +59,23 @@ func TestCtrlCAlwaysQuits(t *testing.T) {
 		t.Error("an own binding of ctrl+c is ignored")
 	}
 }
+
+// p (clone) came later: who had given it to another action keeps that, without a warning.
+func TestAddedKeyGivesWay(t *testing.T) {
+	m, errs := Build(MenuManage, map[string][]string{Rename: {"p"}})
+	if len(errs) != 0 || m.Action("p") != Rename || m.First(Clone) != "" {
+		t.Errorf("%q, clone %q, %v", m.Action("p"), m.First(Clone), errs)
+	}
+	if m, errs := Build(MenuManage, nil); len(errs) != 0 || m.Action("p") != Clone {
+		t.Errorf("default: %v", errs)
+	}
+	if _, errs := Build(MenuManage, map[string][]string{Rename: {"p"}, Clone: {"p"}}); len(errs) != 1 {
+		t.Errorf("both by the user: %v", errs)
+	}
+	if m, errs := Build(MenuManage, map[string][]string{Rename: {"p"}, Clone: {"x"}}); len(errs) != 0 || m.Action("x") != Clone {
+		t.Errorf("clone moved: %v", errs)
+	}
+	if _, errs := Build(MenuManage, map[string][]string{Rename: {"t"}}); len(errs) != 1 {
+		t.Errorf("an older default key: %v", errs)
+	}
+}

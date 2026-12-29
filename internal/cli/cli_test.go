@@ -35,6 +35,7 @@ type fixture struct {
 	exe         string
 	http        *http.Client
 	in          io.Reader // instead of stdin
+	menuRun     func(menu.Model) (menu.Result, error)
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -82,6 +83,9 @@ func (f *fixture) run(args ...string) int {
 			f.menuShown = true
 			f.menuView = m.Render()
 			f.menuFirst = f.menuView
+			if f.menuRun != nil {
+				return f.menuRun(m)
+			}
 			if f.menuKeys != nil {
 				for _, k := range f.menuKeys {
 					m = m.Handle(k)

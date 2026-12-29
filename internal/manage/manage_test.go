@@ -1,7 +1,9 @@
 package manage
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -279,5 +281,59 @@ func TestParallelChanges(t *testing.T) {
 		if c.Color != "red" {
 			t.Errorf("%s: colour lost", c.Name)
 		}
+	}
+}
+
+// A deleted cluster of a shared list is noted, or the next sync would add it again.
+func TestDeleteNotesTeamCluster(t *testing.T) {
+	s, _ := newStore(t, "prod", "dev")
+	if err := s.Update(func(cfg *config.Config) error {
+		cfg.Sources = []config.Source{{ID: "team-222222", From: "/x"}}
+		cfg.Clusters[0].ID, cfg.Clusters[0].Source = "prod-222222", "team-222222"
+		cfg.Clusters[1].ID = "dev-222222" // the user's own
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"prod", "dev"} {
+		if err := s.Delete(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, _ := s.Load()
+	if got := cfg.Sources[0].Deleted; len(got) != 1 || got[0] != (config.Deleted{ID: "prod-222222", Name: "prod"}) {
+		t.Errorf("deleted: %+v", got)
+	}
+}
+
+// Names that differ only in case can be one file; an existing cluster is never taken over.
+// A hard link stands for such a file system.
+func TestNamesOfOneFile(t *testing.T) {
+	s, h := newStore(t, "prod")
+	one, two := s.Paths.KubeConfig("prod"), s.Paths.KubeConfig("Prod")
+	before := h.Read(t, ".kube/config.prod")
+	if err := os.Link(one, two); err != nil && !errors.Is(err, fs.ErrExist) {
+		t.Fatal(err)
+	}
+	for what, err := range map[string]error{
+		"new name": s.CheckNewName("Prod"), "rename": s.Rename("prod", "Prod"), "clone": s.Clone("prod", "Prod", true),
+		"add": s.Add(config.Cluster{Name: "Prod", Type: "kubernetes"}), "server": s.AddServer(config.Cluster{Name: "Prod", Type: "kubernetes"}, "https://x.example.com"),
+	} {
+		if err == nil {
+			t.Errorf("%s: no error", what)
+		}
+	}
+	res, err := s.Import(nil)
+	if err != nil || len(res.Added)+len(res.Missing)+len(res.Skipped) != 0 {
+		t.Errorf("import: %+v %v", res, err)
+	}
+	if names(t, s) != "prod" || h.Read(t, ".kube/config.prod") != before {
+		t.Errorf("%s\n%s", names(t, s), h.Read(t, ".kube/config.prod"))
+	}
+	// Without its file nobody can tell.
+	_ = os.Remove(one)
+	_ = os.Remove(two)
+	if err := s.CheckNewName("PROD"); err == nil {
+		t.Error("PROD is accepted beside prod without a file")
 	}
 }

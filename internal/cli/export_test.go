@@ -43,7 +43,7 @@ func TestExport(t *testing.T) {
 	if code := f.run("export", "--yes", file); code == 0 {
 		t.Error("the file was replaced without --force")
 	}
-	if code := f.run("export", "--force", file, "dev"); code != 0 {
+	if code := f.run("export", "--force", "--drop", file, "dev"); code != 0 {
 		t.Error(f.stderr.String())
 	}
 	if data, _ := os.ReadFile(file); strings.Contains(string(data), "name: prod") || !strings.Contains(string(data), "name: dev") {

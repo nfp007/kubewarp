@@ -294,6 +294,32 @@ func TestSetInsecure(t *testing.T) {
 	}
 }
 
+// A kubewarp that was killed leaves its lock file; the next edit takes it over. One that
+// still runs is waited for.
+func TestLeftLock(t *testing.T) {
+	old := lockWait
+	t.Cleanup(func() { lockWait = old })
+	lockWait = 150 * time.Millisecond
+	path := testutil.NewHome(t).Write(t, "config.dev", testutil.KubeConfig("https://a.example.com"))
+	unlock, err := lock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetServer(path, "https://b.example.com"); err == nil {
+		t.Error("a held lock was ignored")
+	}
+	unlock()
+	if err := os.WriteFile(path+".lock", []byte(lockMark), 0o600); err != nil { // nobody holds it
+		t.Fatal(err)
+	}
+	if err := SetServer(path, "https://b.example.com"); err != nil {
+		t.Error(err)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
+		t.Errorf("left: %v", entries)
+	}
+}
+
 // Edits wait for the lock file of oc and kubectl, and remove only their own.
 func TestEditLock(t *testing.T) {
 	old := lockWait

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -146,9 +147,10 @@ func clustersStep(ctx context.Context, env Env, a *asker, st *steps, p paths.Pat
 		}
 		why := "none; add them with: "
 		if empty {
+			cmds = append(cmds, "kubewarp sync add <address of a team list>")
 			why = "none: no terminal to ask; add clusters with: "
 		}
-		st.action("%s%s", why, strings.Join(cmds, " and "))
+		st.action("%s%s", why, strings.Join(cmds, " or "))
 		return nil
 	case a.yes:
 		if len(pend) == 0 && inBig == 0 {
@@ -176,6 +178,7 @@ func chooseClusters(ctx context.Context, env Env, a *asker, st *steps, p paths.P
 			addFound = iota
 			splitBig
 			loadList
+			followList
 			skip
 		)
 		var kinds []int
@@ -189,6 +192,7 @@ func chooseClusters(ctx context.Context, env Env, a *asker, st *steps, p paths.P
 		}
 		found := len(options) > 0
 		option(loadList, "load a kubeconfig or a cluster list from a file or https address")
+		option(followList, "follow a team list: kubewarp keeps its clusters up to date (folder, https, Git or S3)")
 		option(skip, "skip; add clusters later")
 		def := 1
 		if !found || !empty {
@@ -217,6 +221,8 @@ func chooseClusters(ctx context.Context, env Env, a *asker, st *steps, p paths.P
 			inBig = 0
 		case loadList:
 			return askSource(ctx, env, a, st, p, dryRun)
+		case followList:
+			return askList(ctx, env, a, st, p)
 		}
 		if len(pend) == 0 && inBig == 0 {
 			return nil
@@ -245,6 +251,21 @@ func askSource(ctx context.Context, env Env, a *asker, st *steps, p paths.Paths,
 			return applyProfile(env, a, p, prof, dryRun)
 		}
 		st.more("✗ %v", err)
+	}
+}
+
+// askList follows a team list whose address the user names, like kubewarp sync add.
+func askList(ctx context.Context, env Env, a *asker, st *steps, p paths.Paths) error {
+	for {
+		src := a.text(lineIndent+"Address of the list (Enter = skip)", "")
+		if src == "" {
+			return nil
+		}
+		err := runSyncAdd(ctx, env, a, newSyncer(env, p), src, config.Source{})
+		if err == nil || errors.Is(err, errStopped) {
+			return err
+		}
+		st.more("✗ %s", clean.Text(err.Error()))
 	}
 }
 
