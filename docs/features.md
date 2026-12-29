@@ -68,7 +68,7 @@ warns at the top when a needed tool is missing.
 
 ## Sharing clusters with a team
 
-One person keeps the list of clusters, everyone else follows it. How to set it up:
+The cluster list is managed in one place, and everyone in the team follows it. How to set it up:
 [Share clusters with your team](../README.md#share-clusters-with-your-team).
 
 | Feature | What you get | Status |
