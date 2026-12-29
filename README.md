@@ -1,23 +1,36 @@
 <p align="center">
-  <img src="docs/images/banner.png" alt="kubewarp: switch between Kubernetes and OpenShift clusters from one menu, with login status at a glance" width="800">
+  <img src="docs/images/banner.png" alt="kubewarp: all your clusters in one menu, one list for the whole team. For Kubernetes and OpenShift." width="800">
 </p>
 
 # kubewarp
 
 Switch between Kubernetes and OpenShift clusters from one menu. Every cluster has its own
 colour, you see at a glance where you are still logged in, and an expired OpenShift session
-is renewed through the browser when you switch to it.
+is renewed through the browser when you switch to it. Working in a team? Share one list of
+clusters, and kubewarp keeps everyone's menu up to date.
 
 ![kubewarp menu with six example clusters in different states](docs/images/menu.svg)
 
 - **One menu for all clusters:** press a number or Enter and your terminal uses that cluster.
 - **Login status up front:** no more finding out from a failed command that a token expired.
+- **One list for the whole team:** a cluster is added, moved or retired once, and everyone has
+  the change the next time they use kubewarp. From Git, https, S3 or a shared folder, never with
+  credentials in it. [How it works](#share-clusters-with-your-team).
 - **Each terminal on its own:** switching in one window does not change the others.
 - **No accidents on a forgotten cluster:** a new terminal starts with no cluster selected,
   and `oc` / `kubectl` refuse to run until you pick one.
 - **The cluster in your prompt,** in its colour, if you want it.
 
 Works on Linux and macOS (amd64 and arm64) in fish, zsh and bash.
+
+**For teams, two commands:**
+
+```sh
+kw export clusters.yaml                                # you: write the list, then push it to Git
+kw sync add git@git.example.com:team/clusters.git      # everyone else: once
+```
+
+Your own clusters are never touched, and names and colours you chose stay. [Set it up](#share-clusters-with-your-team).
 
 > Early development: things can still change between releases.
 
