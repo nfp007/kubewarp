@@ -10,6 +10,21 @@ reproduce it. Never include real tokens, kubeconfigs or cluster names.
 Fixes go into the latest release only; older versions are not updated. This is a personal
 project, so there is no guaranteed response time.
 
+## Shared cluster lists
+
+If you follow a [team list](README.md#share-clusters-with-your-team), whoever can write to it decides
+which servers your clusters are and whether their certificates are checked. This is by design;
+`kw sync notify` lets you look first.
+
+A way around one of these is a vulnerability:
+
+- A list never holds credentials and never names a command.
+- After a list has added a cluster, or changed its server or login, no login program is called for it
+  until you switch or log in to it. From then on it can get a token without another question.
+- AKS tokens are only requested for AKS itself, not for other Azure services.
+
+[ADR 0005](docs/adr/0005-team-sync.md) has the details.
+
 ## How releases are protected
 
 - `checksums.txt` of every release after v0.4.0 is signed (`checksums.txt.sig`, ECDSA P-256).

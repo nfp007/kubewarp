@@ -137,7 +137,7 @@ func TestLiveChecksAndRelogin(t *testing.T) {
 	if m.busy["stage"] != busyCheck || m.busy["dev"] != "" || m.busy["prod"] != "" {
 		t.Fatalf("busy = %v", m.busy)
 	}
-	if out := ansi.Strip(m.Render()); !strings.Contains(out, "expired   ⟳") || !strings.Contains(out, "[r] Re-login expired") {
+	if out := ansi.Strip(m.Render()); !strings.Contains(out, "⠋ expired") || !strings.Contains(out, "[r] Re-login 1 expired") {
 		t.Errorf("render:\n%s", out)
 	}
 
@@ -151,7 +151,7 @@ func TestLiveChecksAndRelogin(t *testing.T) {
 	if cmd == nil || m.busy["lab"] != busyLogin || len(m.pending) != 0 {
 		t.Fatalf("busy = %v pending = %v", m.busy, m.pending)
 	}
-	if !strings.Contains(m.Render(), "login…") {
+	if !strings.Contains(m.Render(), "login") {
 		t.Error("login not shown")
 	}
 
@@ -167,6 +167,69 @@ func TestLiveChecksAndRelogin(t *testing.T) {
 	m = press(m, "down")
 	if !strings.Contains(m.Render(), "stage: Unauthorized") {
 		t.Errorf("detail missing:\n%s", m.Render())
+	}
+}
+
+// The icon turns while a check or login runs, moves nothing else and stops when idle.
+func TestSpinner(t *testing.T) {
+	keys, _ := keymap.Build(keymap.MenuSwitch, nil)
+	rows := []Row{
+		{Name: "prod", Type: "openshift", State: "unreachable", Server: "https://a.example.com", Stale: true},
+		{Name: "dev", Type: "openshift", Server: "https://b.example.com", Stale: true},
+		{Name: "lab", Type: "openshift", State: "expired", Server: "https://c.example.com"},
+	}
+	ops := &Ops{
+		Ctx:   context.Background(),
+		Check: func(context.Context, string) (string, string) { return "valid", "" },
+		Login: func(context.Context, string) (string, string, bool) { return "valid", "", false },
+	}
+	m := New(rows, "", keys, ops)
+	step := func(msg tea.Msg) tea.Cmd {
+		next, cmd := m.Update(msg)
+		m = next.(Model)
+		return cmd
+	}
+	column := func(server string) int {
+		for l := range strings.SplitSeq(ansi.Strip(m.Render()), "\n") {
+			if before, _, ok := strings.Cut(l, server); ok {
+				return ansi.StringWidth(before)
+			}
+		}
+		return -1
+	}
+	if !m.spinning || m.Init() == nil {
+		t.Fatal("not started with the checks")
+	}
+	at := column("a.example.com")
+	for _, f := range []string{"⠋", "⠙", "⠹"} {
+		if out := ansi.Strip(m.Render()); strings.Count(out, f) != 2 || !strings.Contains(out, f+" unreachable") {
+			t.Errorf("frame %s:\n%s", f, out)
+		}
+		if step(tickMsg{}) == nil {
+			t.Fatal("stopped while checks run")
+		}
+	}
+	if step(keyPress("down")) != nil {
+		t.Error("a key started a second tick")
+	}
+	step(keyPress("r"))
+	if out := ansi.Strip(m.Render()); !strings.Contains(out, m.spinner()+" login") {
+		t.Errorf("login without the icon:\n%s", out)
+	}
+	for _, n := range []string{"prod", "dev", "lab"} {
+		step(resultMsg{name: n, state: "valid"})
+	}
+	if step(tickMsg{}) != nil || m.spinning || strings.ContainsAny(m.Render(), strings.Join(spinnerFrames, "")) {
+		t.Errorf("still turning when idle:\n%s", m.Render())
+	}
+	for _, s := range []string{"a.example.com", "b.example.com", "c.example.com"} {
+		if column(s) != at {
+			t.Errorf("%s moved from %d to %d", s, at, column(s))
+		}
+	}
+	m = m.recheck("dev") // the manage screen
+	if step(tea.WindowSizeMsg{}) == nil || !m.spinning {
+		t.Error("not started again")
 	}
 }
 

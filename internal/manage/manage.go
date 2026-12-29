@@ -12,9 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nfp007/kubewarp/internal/config"
@@ -22,6 +25,7 @@ import (
 	"github.com/nfp007/kubewarp/internal/importer"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/paths"
+	"github.com/nfp007/kubewarp/internal/profile"
 	"github.com/nfp007/kubewarp/internal/status"
 )
 
@@ -30,6 +34,9 @@ type Store struct {
 	Paths paths.Paths
 	// Reserved names cannot be cluster names: `kw <name>` would run the subcommand.
 	Reserved []string
+	// Wait is how long a change waits for another process that changes the config; 0 is
+	// 10 seconds.
+	Wait time.Duration
 }
 
 // Load reads the current config.yaml.
@@ -41,9 +48,15 @@ func (s Store) Load() (*config.Config, error) {
 // errUnchanged ends an update without writing the config.
 var errUnchanged = errors.New("unchanged")
 
-// update applies fn to the config under the config lock and saves it.
-func (s Store) update(fn func(cfg *config.Config) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+// Locked runs fn with the config as it is now while no other process can change it. fn
+// saves it itself. fn must not call a method that changes the store: it would wait for
+// the same lock.
+func (s Store) Locked(fn func(cfg *config.Config) error) error {
+	wait := s.Wait
+	if wait == 0 {
+		wait = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	if err := os.MkdirAll(s.Paths.ConfigDir, 0o700); err != nil {
 		return err
@@ -57,13 +70,20 @@ func (s Store) update(fn func(cfg *config.Config) error) error {
 	if err != nil {
 		return err
 	}
-	if err := fn(cfg); err != nil {
-		if errors.Is(err, errUnchanged) {
-			return nil
+	return fn(cfg)
+}
+
+// Update applies fn to the config under the config lock and saves it (see Locked).
+func (s Store) Update(fn func(cfg *config.Config) error) error {
+	return s.Locked(func(cfg *config.Config) error {
+		if err := fn(cfg); err != nil {
+			if errors.Is(err, errUnchanged) {
+				return nil
+			}
+			return err
 		}
-		return err
-	}
-	return cfg.Save(s.Paths.ConfigFile())
+		return cfg.Save(s.Paths.ConfigFile())
+	})
 }
 
 func index(cfg *config.Config, name string) (int, error) {
@@ -85,7 +105,7 @@ func (s Store) CheckNewName(name string) error {
 	if err := config.CheckNewName(name); err != nil {
 		return err
 	}
-	if slices.Contains(s.Reserved, name) {
+	if config.Reserved(s.Reserved, name) {
 		return fmt.Errorf("%q is reserved for a command", name)
 	}
 	cfg, err := s.Load()
@@ -94,6 +114,12 @@ func (s Store) CheckNewName(name string) error {
 	}
 	if _, ok := cfg.Find(name); ok {
 		return fmt.Errorf("cluster %q already exists", name)
+	}
+	for _, cl := range cfg.Clusters {
+		// Without its file nobody can tell whether both names would be one file.
+		if strings.EqualFold(cl.Name, name) && (!exists(s.Paths.KubeConfig(cl.Name)) || importer.SameFile(s.Paths.KubeDir, cl.Name, name)) {
+			return fmt.Errorf("cluster %q already exists, and its kubeconfig can be the same file", cl.Name)
+		}
 	}
 	if exists(s.Paths.KubeConfig(name)) {
 		return fmt.Errorf("%s already exists", s.Paths.KubeConfig(name))
@@ -104,7 +130,7 @@ func (s Store) CheckNewName(name string) error {
 // SetCertState records the server certificates the user accepted for name and whether
 // kubewarp switched certificate checks off for it.
 func (s Store) SetCertState(name string, trusted []string, insecure bool) error {
-	return s.update(func(cfg *config.Config) error {
+	return s.Update(func(cfg *config.Config) error {
 		i, err := index(cfg, name)
 		if err == nil {
 			cfg.Clusters[i].Trusted, cfg.Clusters[i].Insecure = trusted, insecure
@@ -115,7 +141,7 @@ func (s Store) SetCertState(name string, trusted []string, insecure bool) error 
 
 // AllowProgram records the login program (its ProgramID) the user allowed for name.
 func (s Store) AllowProgram(name, id string) error {
-	return s.update(func(cfg *config.Config) error {
+	return s.Update(func(cfg *config.Config) error {
 		i, err := index(cfg, name)
 		if err == nil {
 			cfg.Clusters[i].Program = id
@@ -124,12 +150,38 @@ func (s Store) AllowProgram(name, id string) error {
 	})
 }
 
+// Choose notes that the user has chosen cl, so that its login program may be called (see
+// config.Cluster.Unused), and returns it as it is then. cl must still be the same cluster.
+func (s Store) Choose(cl config.Cluster) (config.Cluster, error) {
+	if !cl.Unused {
+		return cl, nil
+	}
+	err := s.Update(func(cfg *config.Config) error {
+		i, err := index(cfg, cl.Name)
+		switch {
+		case err != nil:
+			return err
+		case cfg.Clusters[i].ID != cl.ID || cfg.Clusters[i].Source != cl.Source:
+			return fmt.Errorf("%s was changed meanwhile; try again", cl.Name)
+		case !cfg.Clusters[i].Unused:
+			return errUnchanged
+		}
+		cfg.Clusters[i].Unused = false
+		return nil
+	})
+	if err != nil {
+		return cl, err
+	}
+	cl.Unused = false
+	return cl, nil
+}
+
 // SetType sets the cluster type (openshift or kubernetes).
 func (s Store) SetType(name, typ string) error {
 	if !slices.Contains(config.Types, typ) {
 		return fmt.Errorf("invalid type %q", typ)
 	}
-	return s.update(func(cfg *config.Config) error {
+	return s.Update(func(cfg *config.Config) error {
 		i, err := index(cfg, name)
 		if err == nil {
 			cfg.Clusters[i].Type = typ
@@ -143,7 +195,7 @@ func (s Store) SetColor(name, color string) error {
 	if !slices.Contains(config.Colors, color) {
 		return fmt.Errorf("invalid color %q", color)
 	}
-	return s.update(func(cfg *config.Config) error {
+	return s.Update(func(cfg *config.Config) error {
 		i, err := index(cfg, name)
 		if err == nil {
 			cfg.Clusters[i].Color = color
@@ -154,7 +206,7 @@ func (s Store) SetColor(name, color string) error {
 
 // Move moves the cluster delta places up (-1) or down (+1); at either end nothing changes.
 func (s Store) Move(name string, delta int) error {
-	return s.update(func(cfg *config.Config) error {
+	return s.Update(func(cfg *config.Config) error {
 		i, err := index(cfg, name)
 		if err != nil {
 			return err
@@ -169,32 +221,36 @@ func (s Store) Move(name string, delta int) error {
 }
 
 // Rename renames the cluster: its kubeconfig file (a symlink is renamed, not its
-// target), its entry and its cached status.
+// target), its entry and its cached status. All under the lock: a sync in between would
+// find the cluster without its file.
 func (s Store) Rename(oldName, newName string) error {
-	if err := s.CheckNewName(newName); err != nil {
-		return err
-	}
-	from, to := s.Paths.KubeConfig(oldName), s.Paths.KubeConfig(newName)
-	moved := false
-	if exists(from) {
-		if err := os.Rename(from, to); err != nil {
+	err := s.Locked(func(cfg *config.Config) error {
+		if err := s.CheckNewName(newName); err != nil {
 			return err
 		}
-		moved = true
-	}
-	err := s.update(func(cfg *config.Config) error {
 		i, err := index(cfg, oldName)
-		if err == nil {
-			cfg.Clusters[i].Name = newName
+		if err != nil {
+			return err
 		}
-		return err
-	})
-	if err != nil {
+		from, to := s.Paths.KubeConfig(oldName), s.Paths.KubeConfig(newName)
+		moved := exists(from)
 		if moved {
-			if rerr := os.Rename(to, from); rerr != nil {
-				return fmt.Errorf("%w; moving %s back failed: %w", err, to, rerr)
+			if err := os.Rename(from, to); err != nil {
+				return err
 			}
 		}
+		cfg.Clusters[i].Name = newName
+		if err := cfg.Save(s.Paths.ConfigFile()); err != nil {
+			if moved {
+				if rerr := os.Rename(to, from); rerr != nil {
+					return fmt.Errorf("%w; moving %s back failed: %w", err, to, rerr)
+				}
+			}
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	if e, ok := status.Read(s.Paths.StatusDir(), oldName); ok {
@@ -204,15 +260,66 @@ func (s Store) Rename(oldName, newName string) error {
 	return nil
 }
 
-// Delete removes the cluster: its entry, its kubeconfig file (only the file or symlink
-// config.<name> itself) and its cached status.
-func (s Store) Delete(name string) error {
-	err := s.update(func(cfg *config.Config) error {
+// Clone copies the cluster name as newName and puts the copy below it: one of the user's
+// own clusters, whatever the first is, with an ID and a kubeconfig file of its own.
+// Without withLogin the copy has only a login program that holds no secret and that a list
+// could name too, no other login. The first one does not change.
+func (s Store) Clone(name, newName string, withLogin bool) error {
+	return s.Locked(func(cfg *config.Config) error {
 		i, err := index(cfg, name)
-		if err == nil {
-			cfg.Clusters = slices.Delete(cfg.Clusters, i, i+1)
+		if err != nil {
+			return err
 		}
-		return err
+		if err := s.CheckNewName(newName); err != nil {
+			return err
+		}
+		data, err := kubeconfig.Copy(s.Paths.KubeConfig(name), withLogin, profile.PublicExec)
+		if err != nil {
+			return err
+		}
+		cl := cfg.Clusters[i]
+		cl.Name, cl.ID, cl.Source, cl.Clone = newName, profile.NewID(newName), "", true
+		cl.Trusted, cl.Labels = slices.Clone(cl.Trusted), maps.Clone(cl.Labels)
+		if !withLogin {
+			cl.Program = ""
+		}
+		if err := s.CreateFile(newName, data); err != nil {
+			return err
+		}
+		_ = status.Remove(s.Paths.StatusDir(), newName)
+		cfg.Clusters = slices.Insert(cfg.Clusters, i+1, cl)
+		if err := cfg.Save(s.Paths.ConfigFile()); err != nil {
+			return errors.Join(err, os.Remove(s.Paths.KubeConfig(newName)))
+		}
+		return nil
+	})
+}
+
+// CloneName suggests a name for a copy of name: the first free one of name-2, name-3, …
+func (s Store) CloneName(name string) string {
+	for i := 2; i < 1000; i++ {
+		if n := name + "-" + strconv.Itoa(i); s.CheckNewName(n) == nil {
+			return n
+		}
+	}
+	return name
+}
+
+// Delete removes the cluster: its entry, its kubeconfig file (only the file or symlink
+// config.<name> itself) and its cached status. A cluster of a shared list is noted there,
+// so that a sync does not bring it back.
+func (s Store) Delete(name string) error {
+	err := s.Update(func(cfg *config.Config) error {
+		i, err := index(cfg, name)
+		if err != nil {
+			return err
+		}
+		cl := cfg.Clusters[i]
+		if j := cfg.FindSource(cl.Source); j >= 0 && cl.ID != "" {
+			cfg.Sources[j].Deleted = append(cfg.Sources[j].Deleted, config.Deleted{ID: cl.ID, Name: name})
+		}
+		cfg.Clusters = slices.Delete(cfg.Clusters, i, i+1)
+		return nil
 	})
 	if err != nil {
 		return err
@@ -262,9 +369,11 @@ func (s Store) Add(cl config.Cluster) error {
 	if !exists(s.Paths.KubeConfig(cl.Name)) {
 		return fmt.Errorf("%s does not exist", s.Paths.KubeConfig(cl.Name))
 	}
-	return s.update(func(cfg *config.Config) error {
-		if _, ok := cfg.Find(cl.Name); ok {
-			return fmt.Errorf("cluster %q already exists", cl.Name)
+	return s.Update(func(cfg *config.Config) error {
+		for _, have := range cfg.Clusters {
+			if have.Name == cl.Name || importer.SameFile(s.Paths.KubeDir, have.Name, cl.Name) {
+				return fmt.Errorf("cluster %q already exists", have.Name)
+			}
 		}
 		cfg.Clusters = append(cfg.Clusters, cl)
 		return nil
@@ -276,7 +385,7 @@ func (s Store) Add(cl config.Cluster) error {
 // last looked are kept.
 func (s Store) Import(names []string) (importer.Result, error) {
 	var res importer.Result
-	err := s.update(func(cfg *config.Config) error {
+	err := s.Update(func(cfg *config.Config) error {
 		had := slices.Clone(cfg.Clusters)
 		var err error
 		if res, err = importer.Import(cfg, s.Paths.KubeDir, s.Reserved); err != nil {
@@ -297,10 +406,23 @@ func (s Store) Import(names []string) (importer.Result, error) {
 // AddServer adds a cluster known only by its API server: it writes a kubeconfig without
 // credentials (never over an existing file) and adds cl to the list.
 func (s Store) AddServer(cl config.Cluster, server string) error {
+	return s.AddFile(cl, kubeconfig.ForServer(cl.Name, server))
+}
+
+// SetLogin gives the listed cluster name the login of part.
+func (s Store) SetLogin(name string, part kubeconfig.Part) error {
+	if err := kubeconfig.SetLogin(s.Paths.KubeConfig(name), part); err != nil {
+		return err
+	}
+	return status.Remove(s.Paths.StatusDir(), name)
+}
+
+// AddFile adds the cluster cl with data as its new kubeconfig.
+func (s Store) AddFile(cl config.Cluster, data []byte) error {
 	if err := s.CheckNewName(cl.Name); err != nil {
 		return err
 	}
-	if err := s.CreateFile(cl.Name, kubeconfig.ForServer(cl.Name, server)); err != nil {
+	if err := s.CreateFile(cl.Name, data); err != nil {
 		return err
 	}
 	if err := s.Add(cl); err != nil {
@@ -313,7 +435,7 @@ func (s Store) AddServer(cl config.Cluster, server string) error {
 // not be added after all. It stays if the list has the cluster by now: another process
 // (an import) found the file and added it.
 func (s Store) DiscardFile(name string) error {
-	return s.update(func(cfg *config.Config) error {
+	return s.Update(func(cfg *config.Config) error {
 		if _, err := index(cfg, name); err == nil {
 			return errUnchanged
 		}
@@ -344,11 +466,11 @@ func (s Store) CreateFile(name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(f.Name()) // no half a kubeconfig
 	}
-	return f.Close()
+	return err
 }
 
 // Details is what the detail pane shows for one cluster. It is read from files and the

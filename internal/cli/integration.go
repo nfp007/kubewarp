@@ -69,11 +69,12 @@ Setup goes through six steps and shows for each what it checked and what it does
 PATH, prompt, startup file, clusters, and the programs your clusters need. It asks at most
 three things: whether to add kubewarp's directory to PATH (only if it is missing there),
 how to show the selected cluster in your prompt, and where your clusters come from (only
-while the cluster list is empty). Your prompt itself is not edited: kubewarp init wraps it
-when the shell starts.
+if there are new ones or the cluster list is empty): kubeconfigs, a file, or a team list to
+follow. Your prompt itself is not edited: kubewarp init wraps it when the shell starts.
 
---profile adds the clusters of a shared list, a file or an https address (see kubewarp
-import --help).
+--profile adds the clusters of a shared list once, as your own, from a file or an https
+address (see kubewarp import --help). To keep them up to date with the list, follow it
+instead: choose that in the clusters step, or run kubewarp sync add.
 
 --remove takes the integration out of every shell that has it.
 Without a terminal nothing is changed unless --yes is given.`,
@@ -98,7 +99,7 @@ Without a terminal nothing is changed unless --yes is given.`,
 	c.Flags().StringVar(&f.opts.Prompt, "prompt", "", "show the selected cluster in the prompt: plain, arrow or none")
 	c.Flags().BoolVar(&f.opts.PromptRight, "prompt-right", false, "also show the kube context in the right prompt (fish, zsh)")
 	c.Flags().BoolVar(&f.addPath, "add-path", false, "add kubewarp's directory to PATH (=false: never)")
-	c.Flags().StringVar(&f.profile, "profile", "", "add the clusters of a shared list: a file or an https address")
+	c.Flags().StringVar(&f.profile, "profile", "", "add the clusters of a shared list once: a file or an https address")
 	c.Flags().BoolVar(&f.firstRun, "first-run", false, "ask whether to set up, unless done already (install script)")
 	_ = c.Flags().MarkHidden("first-run")
 	return c
@@ -113,14 +114,30 @@ type asker struct {
 }
 
 // ask returns the answer, or ok=false when there is no terminal to ask on.
-func (a *asker) ask(question string) (answer, ok bool) {
+func (a *asker) ask(question string) (answer, ok bool) { return a.question(question, true) }
+
+// askNo is ask for what must not happen by just pressing Enter, or without asking: only a
+// typed yes counts.
+func (a *asker) askNo(question string) bool {
+	if a.yes {
+		return false
+	}
+	yes, _ := a.question(question, false)
+	return yes
+}
+
+func (a *asker) question(question string, def bool) (answer, ok bool) {
 	if a.yes {
 		return true, true
 	}
 	if !a.env.Interactive {
 		return false, false
 	}
-	fmt.Fprintf(a.env.Stderr, "%s [Y/n] ", question)
+	choice := "[Y/n]"
+	if !def {
+		choice = "[y/N]"
+	}
+	fmt.Fprintf(a.env.Stderr, "%s %s ", question, choice)
 	line, err := a.in.ReadString('\n')
 	if err != nil && line == "" {
 		a.eof = true
@@ -128,7 +145,9 @@ func (a *asker) ask(question string) (answer, ok bool) {
 		return false, true
 	}
 	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "", "y", "yes":
+	case "":
+		return def, true
+	case "y", "yes":
 		return true, true
 	}
 	return false, true

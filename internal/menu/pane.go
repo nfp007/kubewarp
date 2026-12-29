@@ -72,6 +72,9 @@ func (m Model) paneLines() []string {
 		return nil
 	}
 	r := m.rows[e.row]
+	if r.Gone {
+		return []string{errS.Render(errGone(r.Name).Error())}
+	}
 	d, err := m.mgr.Details(r.Name)
 	if err != nil {
 		return []string{errS.Render(err.Error())}

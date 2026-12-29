@@ -1,0 +1,24 @@
+<svg width="735" height="230" viewBox="0 0 735 230" xmlns="http://www.w3.org/2000/svg">
+<rect width="735" height="230" rx="8" fill="#1e1e2e"/>
+<circle cx="13.5" cy="12" r="5.5" fill="#ff5a54"/><circle cx="32.5" cy="12" r="5.5" fill="#e6bf29"/><circle cx="51.5" cy="12" r="5.5" fill="#52c12b"/>
+<g font-family="DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="14.00" fill="#c4c4c4">
+<text x="20.00" y="44.45" textLength="261.27" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6"># kubewarp setup --prompt plain</text>
+<text x="20.00" y="77.21" textLength="42.14" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#00ff00" font-weight="bold">⎈ dev</text>
+<text x="70.57" y="77.21" textLength="50.57" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#87afff">~/shop</text>
+<text x="121.14" y="77.21" textLength="160.13" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> $ kubectl get pods</text>
+<text x="20.00" y="109.97" textLength="50.57" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ff0000" font-weight="bold">⎈ prod</text>
+<text x="79.00" y="109.97" textLength="50.57" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#87afff">~/shop</text>
+<text x="129.56" y="109.97" textLength="160.13" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> $ kubectl get pods</text>
+<text x="20.00" y="142.73" textLength="261.27" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6"># kubewarp setup --prompt arrow</text>
+<rect x="20.00" y="163.04" width="59.30" height="16.68" fill="#00ff00"/>
+<text x="20.00" y="175.49" textLength="59.00" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ffffff" font-weight="bold"> ⎈ dev </text>
+<path d="M79.00 163.04L87.42 171.23L79.00 179.42Z" fill="#00ff00"/>
+<text x="95.85" y="175.49" textLength="50.57" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#87afff">~/shop</text>
+<text x="146.42" y="175.49" textLength="160.13" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> $ kubectl get pods</text>
+<rect x="20.00" y="195.80" width="67.72" height="16.68" fill="#ff0000"/>
+<text x="20.00" y="208.25" textLength="67.42" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ffffff" font-weight="bold"> ⎈ prod </text>
+<path d="M87.42 195.80L95.85 203.99L87.42 212.18Z" fill="#ff0000"/>
+<text x="104.28" y="208.25" textLength="50.57" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#87afff">~/shop</text>
+<text x="154.85" y="208.25" textLength="160.13" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> $ kubectl get pods</text>
+</g>
+</svg>

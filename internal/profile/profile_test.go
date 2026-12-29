@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -28,12 +29,12 @@ func TestParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Cluster{
-		{"prod", "openshift", "https://api.prod.example.com:6443", "red"},
-		{"dev", "kubernetes", "https://dev.example.com", "blue"},
-		{"stage", "openshift", "https://api.stage.example.com:6443", "blue"},
+		{Name: "prod", Type: "openshift", Server: "https://api.prod.example.com:6443", Color: "red"},
+		{Name: "dev", Type: "kubernetes", Server: "https://dev.example.com", Color: "blue"},
+		{Name: "stage", Type: "openshift", Server: "https://api.stage.example.com:6443", Color: "blue"},
 	}
 	for i, w := range want {
-		if p.Clusters[i] != w {
+		if !reflect.DeepEqual(p.Clusters[i], w) {
 			t.Errorf("cluster %d = %+v, want %+v", i, p.Clusters[i], w)
 		}
 	}
@@ -48,8 +49,8 @@ func TestParseRejects(t *testing.T) {
 		"kubeconfig":     {"apiVersion: v1\nkind: Config\nclusters: []\n", "kubeconfig"},
 		"empty":          {"", "cluster list"},
 		"no version":     {"clusters: []\n", "version: 1 is missing"},
-		"newer":          {"version: 2\nclusters: []\n", "kubewarp update"},
-		"newer, new key": {"version: 2\nteams: []\n", "kubewarp update"},
+		"newer":          {"version: 3\nclusters: []\n", "kubewarp update"},
+		"newer, new key": {"version: 3\nteams: []\n", "kubewarp update"},
 		"no clusters":    {"version: 1\n", "no clusters"},
 		"insecure":       {one(", insecure: true"), "insecure"},
 		"trusted":        {one(", trusted: [ab]"), "trusted"},
@@ -88,7 +89,7 @@ func TestLoad(t *testing.T) {
 		case "/login":
 			_, _ = w.Write([]byte("<html>Sign in</html>"))
 		case "/big":
-			_, _ = w.Write(make([]byte, maxSize+1))
+			_, _ = w.Write(make([]byte, MaxSize+1))
 		default:
 			http.NotFound(w, r)
 		}

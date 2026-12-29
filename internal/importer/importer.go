@@ -52,7 +52,7 @@ func Import(cfg *config.Config, kubeDir string, reserved []string) (Result, erro
 	}
 	var res Result
 	for _, cl := range cfg.Clusters {
-		if !slices.Contains(names, cl.Name) {
+		if !slices.Contains(names, cl.Name) && !slices.ContainsFunc(names, func(n string) bool { return SameFile(kubeDir, n, cl.Name) }) {
 			res.Missing = append(res.Missing, cl.Name)
 		}
 	}
@@ -101,7 +101,7 @@ func scan(cfg *config.Config, kubeDir string, reserved []string) (found []Found,
 	colors := readKV(filepath.Join(kubeDir, ".config_colors"))
 	order := readLines(filepath.Join(kubeDir, ".config_order"))
 	for _, name := range ordered(names, order) {
-		if _, ok := cfg.Find(name); ok {
+		if slices.ContainsFunc(cfg.Clusters, func(cl config.Cluster) bool { return cl.Name == name || SameFile(kubeDir, name, cl.Name) }) {
 			continue
 		}
 		file := filepath.Join(kubeDir, "config."+name)
@@ -118,7 +118,7 @@ func scan(cfg *config.Config, kubeDir string, reserved []string) (found []Found,
 		switch nameErr := config.CheckNewName(name); {
 		case nameErr != nil:
 			f.Name, f.Problem = clean.Line(name), nameErr.Error()
-		case slices.Contains(reserved, name):
+		case config.Reserved(reserved, name):
 			f.Problem = "the name is reserved for a command (rename the file)"
 		case readErr != nil:
 			f.Problem = clean.Line(strings.TrimPrefix(readErr.Error(), file+": "))
@@ -126,6 +126,20 @@ func scan(cfg *config.Config, kubeDir string, reserved []string) (found []Found,
 		found = append(found, f)
 	}
 	return found, names, nil
+}
+
+// SameFile reports whether two names that differ only in case mean one kubeconfig, as on the
+// usual file system of macOS.
+func SameFile(kubeDir, a, b string) bool {
+	if !strings.EqualFold(a, b) {
+		return false
+	}
+	fa, err := os.Lstat(filepath.Join(kubeDir, "config."+a))
+	if err != nil {
+		return false
+	}
+	fb, err := os.Lstat(filepath.Join(kubeDir, "config."+b))
+	return err == nil && os.SameFile(fa, fb)
 }
 
 func typeOf(legacy, server string) string {

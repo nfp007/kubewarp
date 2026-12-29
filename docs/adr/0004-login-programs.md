@@ -28,6 +28,10 @@ script. Two things follow:
   hash of the command, its arguments and its environment; a change asks again. A known
   name counts as known only if it is the installed program, is used in the usual way and
   gets no settings that make it run something else.
+- **Unused clusters of a list** are checked without their login program until the user chooses them
+  ([ADR 0005](0005-team-sync.md)).
+- **Team lists** ([ADR 0005](0005-team-sync.md)) can only choose one of the known programs and fill in
+  checked values. The result is recognised like a kubeconfig written by hand.
 - **Logins** call the provider's own command with fixed arguments, without a shell.
 
 ## Consequences

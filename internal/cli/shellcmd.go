@@ -13,6 +13,7 @@ import (
 
 	"github.com/nfp007/kubewarp/internal/check"
 	"github.com/nfp007/kubewarp/internal/clean"
+	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/keymap"
 	"github.com/nfp007/kubewarp/internal/menu"
 	"github.com/nfp007/kubewarp/internal/paths"
@@ -25,7 +26,7 @@ import (
 // selection code is written there; everything else goes to stderr.
 func shellCmd(env Env) *cobra.Command {
 	return &cobra.Command{
-		Use:                "shell fish|bash|zsh [name | none | subcommand ...]",
+		Use:                "shell fish|bash|zsh [name | number | none | subcommand ...]",
 		Short:              "Backend of the kw shell function",
 		Hidden:             true,
 		DisableFlagParsing: true,
@@ -37,11 +38,23 @@ func shellCmd(env Env) *cobra.Command {
 				return usagef("usage: kubewarp shell fish|bash|zsh [args]")
 			}
 			sh, args := args[0], args[1:]
-			quiet := env
-			quiet.Stdout = env.Stderr
+			env, args := env, args
+			if i := slices.Index(args, "--no-sync"); i >= 0 && syncs(args) {
+				env, args = withoutSync(env), slices.Delete(slices.Clone(args), i, i+1)
+			}
+			command := func(env Env) error {
+				env.Stdout = env.Stderr
+				root := newRoot(env)
+				root.SetArgs(args)
+				return root.Execute()
+			}
 			switch {
 			case len(args) == 0:
-				return shellMenu(env, sh, openSwitch, "")
+				return shellFollow(env, sh, func(env Env) error { return shellMenu(env, sh, openSwitch, "") })
+			case slices.Contains([]string{"none", "manage", "new"}, args[0]) && len(args) > 1 &&
+				slices.Contains([]string{"-h", "--help"}, args[1]): // no cobra commands, so no help of their own
+				fmt.Fprint(env.Stderr, shellHelp(fnName(env)))
+				return nil
 			case args[0] == "none":
 				return shellUnselect(env, sh)
 			case slices.Contains([]string{"-h", "--help", "help"}, args[0]):
@@ -55,33 +68,42 @@ func shellCmd(env Env) *cobra.Command {
 				if !ok {
 					return usagef("usage: %s manage | %s new [name]", fnName(env), fnName(env))
 				}
-				return shellMenu(env, sh, mode, name)
+				return shellFollow(env, sh, func(env Env) error { return shellMenu(env, sh, mode, name) })
+			case args[0] == "sync" || slices.Contains(autoCommands, args[0]):
+				return shellFollow(env, sh, command)
 			case slices.Contains(ksSubcommands, args[0]):
-				root := newRoot(quiet)
-				root.SetArgs(args)
-				return root.Execute()
+				return command(env)
 			case len(args) > 1:
-				return usagef("usage: %s [name | none | manage | new | %s]", fnName(env), joinBar(ksSubcommands))
+				return usagef("usage: %s [name | number | none | manage | new | %s]", fnName(env), joinBar(ksSubcommands))
 			}
-			return shellSelect(env, sh, args[0], false)
+			return shellFollow(env, sh, func(env Env) error { return shellSelect(env, sh, args[0]) })
 		},
 	}
 }
 
+// ksHelp is what kw help prints. A test compares it with the commands that exist: the first
+// column starts with the command, or with several separated by commas.
 var ksHelp = [][2]string{
 	{"", "menu"},
 	{"<name>", "switch to a cluster (and log in if its session expired)"},
+	{"<number>", "the same, with its number from the list"},
 	{"none", "select no cluster"},
-	{"login [--nodes]", "check the selected cluster, log in if needed"},
-	{"check [name]", "check all (or one) clusters now"},
-	{"list", "clusters with cached status"},
-	{"import [source]", "add new ~/.kube/config.<name> files, or the clusters of a shared list"},
-	{"doctor", "check the setup (config, oc, kubectl)"},
+	{"login [name] [--nodes]", "check the selected (or named) cluster, log in if needed; --nodes lists its nodes"},
+	{"list, ls [name]...", "check all (or the named) clusters now and list them"},
+	{"import [source]", "add new ~/.kube/config.<name> files, a kubeconfig with one or many clusters, or a shared list"},
+	{"export <file> [name]...", "write a cluster list for your team, without credentials"},
+	{"sync [--dry-run]", "apply the changes of the shared lists you follow; --dry-run only shows them"},
+	{"sync [add|remove|list|restore]", "follow a shared list, stop following it, show the lists, bring back a cluster"},
+	{"sync [on|notify|off] [list]", "set what the menu, a name, list and login do with changes: apply, only say so, nothing"},
+	{"clone <name> <new name>", "copy a cluster as one of your own; --with-login copies its login too"},
+	{"doctor", "check the setup: config, programs, shared lists, shell"},
 	{"setup", "set up your shell, the prompt and the clusters"},
-	{"manage", "add, rename, recolour, reorder, delete clusters"},
+	{"manage", "add, clone, rename, recolour, reorder, delete clusters"},
 	{"new [name]", "create a cluster (browser login for OpenShift)"},
-	{"update", "update kubewarp to the latest release"},
+	{"update [--check]", "update kubewarp to the latest release; --check only looks"},
 	{"uninstall", "remove kubewarp and its shell setup"},
+	{"version", "show the version"},
+	{"help", "show this help"},
 }
 
 func shellHelp(fn string) string {
@@ -93,6 +115,9 @@ func shellHelp(fn string) string {
 	for _, h := range ksHelp {
 		fmt.Fprintf(&b, "%-*s  %s\n", w, strings.TrimSpace(fn+" "+h[0]), h[1])
 	}
+	fmt.Fprintf(&b, "\n%s <command> --help shows all options.\n", fn)
+	fmt.Fprintf(&b, "--no-sync with the menu, a name, list or login: %s.\n", noSyncUsage)
+	b.WriteString("Only as kubewarp <command>: config check, init, prompt.\n")
 	return b.String()
 }
 
@@ -105,7 +130,7 @@ func fnName(env Env) string {
 	return shell.DefaultFn
 }
 
-var ksSubcommands = []string{"list", "ls", "import", "check", "login", "doctor", "setup", "version", "update", "uninstall"}
+var ksSubcommands = []string{"list", "ls", "import", "export", "sync", "clone", "login", "doctor", "setup", "version", "update", "uninstall"}
 
 func joinBar(s []string) string {
 	out := ""
@@ -118,37 +143,71 @@ func joinBar(s []string) string {
 	return out
 }
 
-// shellSelect switches to name. certAnswered: the user decided about its certificate in the
-// menu, so the switch does not ask again.
-func shellSelect(env Env, sh, name string, certAnswered bool) error {
+// autoCommands are the commands that sync first. The others that do are the menu and a name.
+var autoCommands = []string{"list", "ls", "login"}
+
+// syncs reports whether kw with args syncs the lists, so that --no-sync has a meaning.
+func syncs(args []string) bool {
+	i := slices.IndexFunc(args, func(a string) bool { return a != "--no-sync" })
+	return i < 0 || !slices.Contains(ksSubcommands, args[i]) || slices.Contains(autoCommands, args[i])
+}
+
+// shellSelect switches to name, or to the cluster with that number.
+func shellSelect(env Env, sh, name string) error {
 	p, cfg, err := load(env)
 	if err != nil {
 		return err
 	}
-	cl, ok := cfg.Find(name)
-	if !ok {
-		fn := fnName(env)
-		return usagef("unknown cluster %q (%s list shows them; new kubeconfigs: %s import)", name, fn, fn)
+	cl, synced, err := known(env, p, cfg, name)
+	if err != nil {
+		return err
+	}
+	var a *autosync
+	if !synced {
+		a = beginSync(env, p, cfg, syncSwitch, true)
+	}
+	return switchTo(env, sh, p, cfg, cl, a, false)
+}
+
+// switchTo switches to cl. a is the sync that runs meanwhile, nil if there is none.
+// certAnswered: the user decided about its certificate in the menu, so the switch does not
+// ask again.
+func switchTo(env Env, sh string, p paths.Paths, cfg *config.Config, cl config.Cluster, a *autosync, certAnswered bool) error {
+	defer a.stop()
+	chk := newChecker(env, p, cfg)
+	fresh := func() bool {
+		e, ok := status.Read(p.StatusDir(), cl.Name)
+		return ok && !check.Stale(e, ok, timeNow()) && e.Detail != check.LoginNotChecked
+	}
+	cl, err := choose(p, cl)
+	if err != nil {
+		return err
+	}
+	was := cl
+	cl, seen, err := a.beside(context.Background(), chk, cl, !fresh())
+	if err != nil {
+		return err
 	}
 	path := p.KubeConfig(cl.Name)
 	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("cluster %q: %w", cl.Name, err)
 	}
 	// Before the switch: once selected, any oc or kubectl command would run the program.
-	if cl, ok = allowProgram(env, p, newChecker(env, p, cfg), cl); !ok {
+	cl, ok := allowProgram(env, p, chk, cl)
+	if !ok {
 		return exitError{check.CodeAuth}
 	}
-	env.Interactive = env.Interactive && !certAnswered
+	env.Interactive = env.Interactive && (!certAnswered || cl.Name != was.Name)
 	if _, err := io.WriteString(env.Stdout, shell.Select(sh, path, cl.Name)); err != nil {
 		return err
 	}
 	_, _ = lipgloss.Fprintln(env.Stderr, "→ "+menu.ColorStyle(cl.ColorOf()).Render(cl.Name))
 
 	// Trust a fresh valid result; otherwise check and log in if needed.
-	if e, ok := status.Read(p.StatusDir(), cl.Name); ok && !check.Stale(e, ok, timeNow()) && e.Detail != check.LoginNotChecked {
+	if seen == nil && fresh() {
 		return nil
 	}
-	if code := runLogin(context.Background(), env, p, cfg, cl); code != check.CodeOK {
+	if code := runLogin(context.Background(), env, p, cfg, cl, seen); code != check.CodeOK {
 		return exitError{code}
 	}
 	return nil
@@ -175,6 +234,18 @@ func shellMenu(env Env, sh string, mode manageMode, newName string) error {
 		return err
 	}
 	if len(cfg.Clusters) == 0 && mode == openSwitch {
+		if a := beginSync(env, p, cfg, syncList, true); a != nil {
+			if err := a.finish(); err != nil {
+				return err
+			}
+			a.print()
+			if cfg, err = newStore(p).Load(); err != nil {
+				return err
+			}
+			env = withoutSync(env)
+		}
+	}
+	if len(cfg.Clusters) == 0 && mode == openSwitch {
 		fmt.Fprintf(env.Stderr, "No clusters yet; let's create one (or: %s import).\n", fnName(env))
 		mode = openCreate
 	}
@@ -197,12 +268,23 @@ func shellMenu(env Env, sh string, mode manageMode, newName string) error {
 			warnings = append(warnings, fmt.Sprintf("%s not found: login program of %s (%s doctor)", clean.Short(t.Name, 60), strings.Join(names, ", "), fnName(env)))
 		}
 	}
-	rows := buildRows(p, cfg)
-	for i, r := range rows {
-		if t := check.Tool(r.Type); slices.Contains(missing, t) && r.State != status.Broken {
-			rows[i].State, rows[i].Detail = "", (&check.MissingToolError{Tool: t}).Error()
+	rowsOf := func(cfg *config.Config) []menu.Row {
+		missing = missingTools(env, cfg)
+		rows := buildRows(p, cfg)
+		for i, r := range rows {
+			if t := check.Tool(r.Type); slices.Contains(missing, t) && r.State != status.Broken {
+				rows[i].State, rows[i].Detail = "", (&check.MissingToolError{Tool: t}).Error()
+			}
 		}
+		return rows
 	}
+	rows := rowsOf(cfg)
+	selected, _ := cfg.Find(current(env, p, cfg))
+	var auto *autosync
+	if mode != openCreate { // nothing but a dialog, during which nothing may change
+		auto = beginSync(env, p, cfg, syncMenu, false)
+	}
+	defer auto.stop()
 	ctx, cancel := context.WithCancel(context.Background())
 	chk := newChecker(env, p, cfg)
 	store := newStore(p)
@@ -247,7 +329,8 @@ func shellMenu(env Env, sh string, mode manageMode, newName string) error {
 		Skip: func(r menu.Row) bool { return slices.Contains(missing, check.Tool(r.Type)) },
 	}
 	ops.Cert, ops.ResolveCert = certOps(store, chk)
-	m := menu.New(rows, current(env, p, cfg), keys, ops).WithWarnings(warnings).
+	ops.Sync = auto.inMenu(selected, rowsOf)
+	m := menu.New(rows, selected.Name, keys, ops).WithWarnings(warnings).
 		WithTitle(fnName(env) + " — switch kube config")
 	m = withManage(env, p, cfg, chk, m, mode, newName)
 	res, err := env.RunMenu(m)
@@ -258,9 +341,25 @@ func shellMenu(env Env, sh string, mode manageMode, newName string) error {
 	if res.Message != "" {
 		fmt.Fprintln(env.Stderr, "✓", res.Message)
 	}
+	if res.Kind == menu.Selected {
+		cfg, err := newStore(p).Load()
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(buildRows(p, cfg), func(r menu.Row) bool { return r.ID == res.ID && (res.ID != "" || r.Name == res.Name) })
+		if i < 0 {
+			return fmt.Errorf("%s was changed or removed while the menu was open; nothing was selected", res.Name)
+		}
+		if auto != nil {
+			auto.r.Within(syncSwitch)
+		}
+		return switchTo(env, sh, p, cfg, cfg.Clusters[i], auto, res.CertAnswered)
+	}
+	if auto != nil && auto.done {
+		auto.print() // what the menu showed is gone with it
+	}
+	auto.stop()
 	switch {
-	case res.Kind == menu.Selected:
-		return shellSelect(env, sh, res.Name, res.CertAnswered)
 	case res.Kind == menu.Unselect:
 		return shellUnselect(env, sh)
 	case res.CurrentChanged && res.Current != "":
@@ -271,7 +370,7 @@ func shellMenu(env Env, sh string, mode manageMode, newName string) error {
 		fmt.Fprintf(env.Stderr, "The selected cluster is now %s.\n", res.Current)
 		return nil
 	case res.CurrentChanged:
-		fmt.Fprintln(env.Stderr, "The selected cluster was deleted; no cluster selected.")
+		fmt.Fprintln(env.Stderr, "The selected cluster was deleted.")
 		return shellUnselect(env, sh)
 	}
 	return nil

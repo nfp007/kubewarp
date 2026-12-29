@@ -24,7 +24,7 @@ func (m Model) renderDialog() string {
 	if d.err != "" {
 		foot = append(foot, "  "+errS.Render(d.err))
 	}
-	foot = append(foot, "  "+dim.Render("↵ confirm · Esc cancel"))
+	foot = append(foot, "  "+dim.Render(d.keys+"↵ confirm · Esc cancel"))
 	label := ""
 	if !d.input {
 		// Options scroll on low terminals: two border lines, the body, the footer, one
@@ -36,7 +36,7 @@ func (m Model) renderDialog() string {
 		start := max(min(d.cursor-n/2, len(d.options)-n), 0)
 		for i := start; i < start+n; i++ {
 			o := d.options[i]
-			lines = append(lines, withGutter(i == d.cursor, []seg{{style: plain, text: " "}, {o.style, o.label, o.style.GetBold()}}))
+			lines = append(lines, withGutter(i == d.cursor, []seg{{style: plain, text: " " + d.tick(i)}, {o.style, o.label, o.style.GetBold()}}))
 		}
 		if n < len(d.options) {
 			label = fmt.Sprintf("%d–%d of %d", start+1, start+n, len(d.options))
@@ -48,4 +48,15 @@ func (m Model) renderDialog() string {
 		title = errS.Render(title)
 	}
 	return m.box(title, lines, label)
+}
+
+// tick is the box before option i of a list to tick.
+func (d *dialog) tick(i int) string {
+	switch {
+	case d.picked == nil:
+		return ""
+	case d.picked[i]:
+		return "[x] "
+	}
+	return "[ ] "
 }

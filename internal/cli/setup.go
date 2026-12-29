@@ -14,7 +14,6 @@ import (
 	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/importer"
-	"github.com/nfp007/kubewarp/internal/menu"
 	"github.com/nfp007/kubewarp/internal/paths"
 	"github.com/nfp007/kubewarp/internal/shell"
 )
@@ -87,23 +86,34 @@ func importCmd(env Env) *cobra.Command {
 	var dryRun, yes bool
 	c := &cobra.Command{
 		Use:   "import [file or https address]",
-		Short: "Add kubeconfigs from ~/.kube, or the clusters of a shared list",
+		Short: "Add kubeconfigs from ~/.kube, split a large one, or add a shared list",
 		Long: `Without an argument: add the ~/.kube/config.<name> files that are not in the cluster
 list yet. Files that cannot be a cluster, such as lock files and backup copies, are skipped
 and named.
 
-With a file or an https address: add the clusters of a shared list, for example one your
-team keeps. It shows the clusters and asks first. Clusters you have and existing
-kubeconfigs are never changed; new ones get a kubeconfig without a login. The list:
+With a kubeconfig of one or many clusters, such as ~/.kube/config: pick the clusters to
+add. Each gets its own ~/.kube/config.<name> with nothing but its own login; the file
+itself is never changed. Contexts that differ only in the namespace become one cluster.
+For a cluster you have, it offers to add or replace the login; --yes never replaces one.
 
-  version: 1
+With a shared cluster list, a file or an https address, for example one your team keeps
+(kubewarp export writes it): add its clusters. It shows the clusters and asks first.
+Clusters you have and existing kubeconfigs are never changed; new ones get a kubeconfig
+without credentials, and with the login method that the list names, if any. The clusters are
+then your own; to follow the list instead, use kubewarp sync add. The list:
+
+  version: 2
+  id: example-team-4m2x8c      # both IDs: written by kubewarp export, never change them
   clusters:
-    - name: prod
+    - id: prod-7k3f9a
+      name: prod
       server: https://api.prod.example.com:6443
       type: openshift    # or kubernetes; guessed from the server if missing
-      color: red         # optional
+      color: red         # optional, as are description, labels, ca, insecure, login
 
-It must not contain credentials, and it cannot switch certificate checks off.`,
+It must not contain credentials or commands. It can switch certificate checks off for a
+cluster (insecure: true), which is shown before you are asked. Lists of version 1 have no
+IDs and only name, server, type and colour.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			p, cfg, err := load(env)
@@ -111,6 +121,9 @@ It must not contain credentials, and it cannot switch certificate checks off.`,
 				return err
 			}
 			if len(args) == 1 {
+				if file := expandHome(env, args[0]); isKubeconfig(file) {
+					return importSplit(env, p, file, yes, dryRun)
+				}
 				prof, err := loadProfile(c.Context(), env, args[0])
 				if err != nil {
 					return err
@@ -157,45 +170,6 @@ It must not contain credentials, and it cannot switch certificate checks off.`,
 		},
 	}
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be added")
-	c.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask before adding a shared list")
-	return c
-}
-
-func listCmd(env Env) *cobra.Command {
-	var names bool
-	c := &cobra.Command{
-		Use:     "list",
-		Aliases: []string{"ls"},
-		Short:   "List clusters with their cached status",
-		Args:    cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			p, cfg, err := load(env)
-			if err != nil {
-				return err
-			}
-			if names {
-				for _, cl := range cfg.Clusters {
-					fmt.Fprintln(env.Stdout, cl.Name)
-				}
-				return nil
-			}
-			cur := current(env, p, cfg)
-			tw := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "\t#\tNAME\tSTATUS\tTYPE\tSERVER")
-			for i, r := range buildRows(p, cfg) {
-				mark := ""
-				if r.Name == cur {
-					mark = "*"
-				}
-				st := r.State
-				if st == "" {
-					st = "-"
-				}
-				fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\n", mark, i+1, r.Name, st, menu.TypeText(r.Type, r.Login), r.Server)
-			}
-			return tw.Flush()
-		},
-	}
-	c.Flags().BoolVar(&names, "names", false, "print only the names")
+	c.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask: add what is ticked, or the whole shared list")
 	return c
 }

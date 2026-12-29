@@ -12,7 +12,7 @@ type Paths struct {
 	KubeDir   string // per-cluster kubeconfigs: <KubeDir>/config.<name>
 	ConfigDir string // config.yaml
 	CacheDir  string // status cache
-	StateDir  string // placeholder kubeconfig for "no cluster selected"
+	StateDir  string // placeholder kubeconfig, state of the shared lists, archive
 }
 
 // FromEnv resolves the paths from environment variables. KUBEWARP_KUBE_DIR overrides the
@@ -51,3 +51,19 @@ func (p Paths) NoneFile() string { return filepath.Join(p.StateDir, "none.kubeco
 
 // StatusDir holds one status file per cluster.
 func (p Paths) StatusDir() string { return filepath.Join(p.CacheDir, "status") }
+
+// LockFile is the lock that lets one process at a time check (kind "check") a cluster or
+// log in to it (kind "login").
+func (p Paths) LockFile(kind, name string) string {
+	return filepath.Join(p.StatusDir(), ".lock."+kind+"."+name)
+}
+
+// SyncDir holds what kubewarp remembers about each shared list.
+func (p Paths) SyncDir() string { return filepath.Join(p.StateDir, "sync") }
+
+// ListCacheDir holds the shared lists as last read from a server, so that unchanged ones
+// need not be loaded again.
+func (p Paths) ListCacheDir() string { return filepath.Join(p.CacheDir, "lists") }
+
+// ArchiveDir holds the kubeconfigs of clusters that a shared list removed.
+func (p Paths) ArchiveDir() string { return filepath.Join(p.StateDir, "archive") }

@@ -15,6 +15,8 @@ import (
 const (
 	OC      = "oc"
 	Kubectl = "kubectl"
+	Git     = "git"
+	AWS     = "aws"
 )
 
 // LookPath finds name in the PATH list pathEnv (not the process PATH, so tests can pass
@@ -58,6 +60,15 @@ var loginPrograms = map[string][2]string{
 	"az":                     {"Azure CLI, for AKS clusters", "https://learn.microsoft.com/cli/azure/install-azure-cli"},
 	"azd":                    {"Azure Developer CLI, for AKS clusters", "https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd"},
 	"kubectl-oidc_login":     {"kubectl oidc-login, for clusters with an OIDC login", "https://github.com/int128/kubelogin#setup"},
+}
+
+// Missing says in one line that a program needed for what is not installed.
+func Missing(tool, what string) string {
+	page := "https://git-scm.com/downloads"
+	if tool != Git {
+		page = loginPrograms[tool][1]
+	}
+	return fmt.Sprintf("%s needs %s, which is not in your PATH; install it: %s", what, tool, page)
 }
 
 // InstallHint returns install instructions for tool on the given platform (GOOS, GOARCH).

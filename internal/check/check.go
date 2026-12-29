@@ -124,7 +124,7 @@ func (c *Checker) find(tool string) (string, error) {
 }
 
 func (c *Checker) lockFile(kind, name string) string {
-	return filepath.Join(c.Paths.StatusDir(), ".lock."+kind+"."+name)
+	return c.Paths.LockFile(kind, name)
 }
 
 func firstLine(s string) string {
@@ -158,7 +158,7 @@ func (c *Checker) check(ctx context.Context, cl config.Cluster, afterLogin bool)
 		return e, "", err
 	}
 	m, known := method(cl, info)
-	if m.Self {
+	if m.Self || info.Exec != "" && c.unused(cl) {
 		e, err = c.checkProbe(ctx, cl, info, LoginNotChecked)
 		return e, "", err
 	}
@@ -183,12 +183,26 @@ func (c *Checker) check(ctx context.Context, cl config.Cluster, afterLogin bool)
 		return status.Entry{}, "", fmt.Errorf("%s: %w", cl.Name, err)
 	}
 	defer unlock()
-	if e, ok := status.Read(c.Paths.StatusDir(), cl.Name); ok && e.Checked.After(start) && (!afterLogin || !e.Started.Before(start)) {
+	if e, ok := status.Read(c.Paths.StatusDir(), cl.Name); ok && e.Checked.After(start) && e.Detail != LoginNotChecked && (!afterLogin || !e.Started.Before(start)) {
 		return e, e.Detail, nil
+	}
+	// A sync may have changed the cluster while this waited. It marks a cluster as unused
+	// before it changes the kubeconfig, so the mark is read after it.
+	if now, err := kubeconfig.Read(c.Paths.KubeConfig(cl.Name)); err != nil || now.Server != info.Server || now.ProgramID() != info.ProgramID() {
+		return status.Entry{}, "", errChanged
+	}
+	if info.Exec != "" && c.unused(cl) {
+		e, err = c.checkProbe(ctx, cl, info, LoginNotChecked)
+		return e, "", err
 	}
 	began := c.Now()
 	save := func(e status.Entry) status.Entry {
 		e.Started = began
+		if now, err := kubeconfig.Read(c.Paths.KubeConfig(cl.Name)); err != nil || now.Server != info.Server || now.ProgramID() != info.ProgramID() {
+			// A sync or the user has changed the file meanwhile: this is not its state.
+			e.Checked, e.Detail = c.Now(), clean.Line(e.Detail)
+			return e
+		}
 		return c.save(cl.Name, e)
 	}
 
@@ -243,6 +257,23 @@ func (c *Checker) check(ctx context.Context, cl config.Cluster, afterLogin bool)
 		line = c.Diag.Diagnose(ctx, info.Server, line)
 	}
 	return save(status.Entry{State: status.Unreachable, Detail: line}), string(out), nil
+}
+
+var errChanged = errors.New("its kubeconfig was changed during the check; try again")
+
+// unused reports whether the user has not chosen cl since a list set its server or login,
+// see config.Cluster.Unused. The config counts too: cl may be older than the last sync. One
+// that cannot be read says nothing, so no login program is called.
+func (c *Checker) unused(cl config.Cluster) bool {
+	if cl.Unused {
+		return true
+	}
+	cfg, _, err := config.Load(c.Paths.ConfigFile())
+	if err != nil {
+		return true
+	}
+	now, _ := cfg.Find(cl.Name)
+	return now.Unused
 }
 
 // networkUp reports whether the network works: the probe address answers or, where that
@@ -348,6 +379,28 @@ type Outcome struct {
 // Login checks cl and, if it is not logged in, runs the login and checks again: oc login -w
 // for OpenShift, for Kubernetes the one of the login program it knows (see MethodOf).
 func (c *Checker) Login(ctx context.Context, cl config.Cluster, stdio IO) (Outcome, error) {
+	return c.login(ctx, cl, nil, stdio)
+}
+
+// Seen is the result of a check that a login can start from.
+type Seen struct {
+	Entry  status.Entry
+	output string
+}
+
+// Look is Check for a LoginSeen that follows at once.
+func (c *Checker) Look(ctx context.Context, cl config.Cluster) (Seen, error) {
+	e, output, err := c.check(ctx, cl, false)
+	return Seen{e, output}, err
+}
+
+// LoginSeen is Login without the first check, which was made already. cl must not have
+// changed since.
+func (c *Checker) LoginSeen(ctx context.Context, cl config.Cluster, seen Seen, stdio IO) (Outcome, error) {
+	return c.login(ctx, cl, &seen, stdio)
+}
+
+func (c *Checker) login(ctx context.Context, cl config.Cluster, seen *Seen, stdio IO) (Outcome, error) {
 	start := time.Now()
 	unlock, waited, err := waitLock(ctx, c.lockFile("login", cl.Name), cl.Name, stdio.Stderr)
 	if err != nil {
@@ -355,8 +408,11 @@ func (c *Checker) Login(ctx context.Context, cl config.Cluster, stdio IO) (Outco
 	}
 	defer unlock()
 
-	e, output, err := c.check(ctx, cl, waited) // waited: another login has just ended
-	if err != nil {
+	var e status.Entry
+	var output string
+	if seen != nil && !waited {
+		e, output = seen.Entry, seen.output
+	} else if e, output, err = c.check(ctx, cl, waited); err != nil { // waited: another login has just ended
 		return Outcome{}, err
 	}
 	info, _ := kubeconfig.Read(c.Paths.KubeConfig(cl.Name)) // unreadable: state broken
@@ -369,6 +425,9 @@ func (c *Checker) Login(ctx context.Context, cl config.Cluster, stdio IO) (Outco
 	m, _ := method(cl, info)
 	switch e.State {
 	case status.Reachable, status.Trusted, status.Insecure:
+		if info.Exec != "" && c.unused(cl) {
+			return Outcome{Code: CodeAuth, Entry: e, Message: LoginNotChecked}, nil
+		}
 		if m.Self {
 			return c.loginKube(ctx, cl, info, m, e, output, stdio)
 		}

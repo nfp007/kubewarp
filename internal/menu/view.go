@@ -31,7 +31,8 @@ import (
 // DefaultTitle is shown in the top border unless WithTitle sets another.
 const DefaultTitle = "kubewarp — switch kube config"
 
-const stateWidth = len("unreachable")
+// stateWidth fits the longest state and the icon of a running check before it.
+const stateWidth = len("unreachable") + 2
 
 // paneMinWidth is the inner width from which the detail pane sits beside the list.
 const paneMinWidth = 100
@@ -44,6 +45,7 @@ var (
 	dim      = lipgloss.NewStyle().Faint(true)
 	yellow   = lipgloss.NewStyle().Foreground(lipgloss.Color("226")).Bold(true)
 	warn     = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
+	barS     = lipgloss.NewStyle().Foreground(lipgloss.Color("16")).Background(lipgloss.Color("214")).Bold(true)
 	errS     = lipgloss.NewStyle().Foreground(lipgloss.Color("196")).Bold(true)
 	okS      = lipgloss.NewStyle().Foreground(lipgloss.Color("46"))
 	border   = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
@@ -130,15 +132,14 @@ func pad(s string, w int) string {
 }
 
 func (m Model) stateText(r Row) string {
+	if r.Gone {
+		return "removed"
+	}
 	switch m.busy[r.Name] {
 	case busyLogin:
-		return "login…"
+		return "login"
 	case busyCheck:
-		st := r.State
-		if st == "" {
-			st = "…"
-		}
-		return pad(st, stateWidth-2) + " ⟳"
+		return r.State // the last known one
 	}
 	switch {
 	case r.State == "" && r.Detail != "":
@@ -149,7 +150,20 @@ func (m Model) stateText(r Row) string {
 	return r.State
 }
 
+// stateSegs is the status column of a row: the turning icon while a check or login runs,
+// else its place, then the state.
+func (m Model) stateSegs(r Row, colored bool) []seg {
+	icon := seg{style: plain, text: " "}
+	if m.busy[r.Name] != "" && !r.Gone {
+		icon = seg{yellow, m.spinner(), true}
+	}
+	return []seg{icon, {m.stateStyle(r), " " + pad(m.stateText(r), stateWidth-2), colored}}
+}
+
 func (m Model) stateStyle(r Row) lipgloss.Style {
+	if r.Gone {
+		return dim
+	}
 	switch m.busy[r.Name] {
 	case busyLogin:
 		return warn
@@ -195,7 +209,9 @@ func (m Model) rowLine(e entry, vi int) string {
 	segs = append(segs,
 		seg{ColorStyle(r.Color), pad(r.Name, wName), true},
 		seg{style: plain, text: "  "},
-		seg{m.stateStyle(r), pad(m.stateText(r), stateWidth), stateColored},
+	)
+	segs = append(segs, m.stateSegs(r, stateColored)...)
+	segs = append(segs,
 		seg{style: plain, text: "  " + pad(TypeText(typeLabel(r.Type), r.Login), wType) + "  " + displayServer(r.Server)},
 	)
 	if r.Name == m.current {
@@ -217,7 +233,7 @@ func (m Model) columnHeader() string {
 	if m.numbered() {
 		indent += "    "
 	}
-	return indent + dim.Render(pad("CONFIG", wName)+"  "+pad("STATUS", stateWidth)+"  "+pad("TYPE", wType)+"  SERVER")
+	return indent + dim.Render(pad("CONFIG", wName)+"  "+pad("  STATUS", stateWidth)+"  "+pad("TYPE", wType)+"  SERVER")
 }
 
 // leftWidth is the width of the list column beside the detail box (45 %, as the
@@ -236,7 +252,7 @@ func (m Model) innerWidth() int {
 // least three rows, the legend is left out.
 func (m Model) head() []string {
 	full := m.headLines(true)
-	if m.height > 0 && m.height-len(full)-4 < min(len(m.entries()), 3) {
+	if m.height > 0 && m.height-len(full)-len(m.notes)-4 < min(len(m.entries()), 3) {
 		return m.headLines(false)
 	}
 	return full
@@ -259,10 +275,10 @@ func (m Model) headLines(withLegend bool) []string {
 }
 
 // free is the number of lines left for the list (and the pane) on a terminal of known
-// height: two border lines, the head, the flash/detail line and one line kept free so
+// height: two border lines, the head, the notes of a sync, the flash/detail line and one line kept free so
 // the inline view never fills the whole terminal.
 func (m Model) free() int {
-	return m.height - 2 - len(m.head()) - 1 - 1
+	return m.height - 2 - len(m.head()) - len(m.notes) - 1 - 1
 }
 
 // paneSide reports whether the detail pane sits beside the list.
@@ -328,10 +344,15 @@ func (m Model) Render() string {
 	if len(es) > rows {
 		label = fmt.Sprintf("%d–%d of %d", start+1, min(start+rows, len(es)), len(es))
 	}
+	if s := m.syncLabel(); s != "" && label != "" {
+		label += " · " + s
+	} else if s != "" {
+		label = s
+	}
 	lines := m.head()
 	title := m.title
 	if m.screen == screenManage && m.paneSide() {
-		left := append(slices.Clone(lines), list...)
+		left := slices.Concat(lines, list, m.noteLines())
 		if f := m.flashLine(); f != "" {
 			left = append(left, f)
 		}
@@ -352,6 +373,7 @@ func (m Model) Render() string {
 			}
 		}
 	}
+	lines = append(lines, m.noteLines()...)
 	if f := m.flashLine(); f != "" {
 		lines = append(lines, f)
 	}

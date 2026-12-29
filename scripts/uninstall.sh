@@ -8,7 +8,8 @@ Remove kubewarp and its shell setup.
 
   uninstall.sh            remove the shell setup and the binary
   uninstall.sh --purge    also delete config, cache and state (~/.config, ~/.cache and
-                          ~/.local/state, each /kubewarp)
+                          ~/.local/state, each /kubewarp), with the kubeconfigs that
+                          kubewarp sync archived, logins included
 
 Also works when the binary is gone already. Kube config files (~/.kube/config.*) are never
 touched.

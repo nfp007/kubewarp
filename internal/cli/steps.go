@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -79,8 +80,8 @@ func shellStep(st *steps, targets []setup.Target, picked bool) {
 	st.action("none here; step 4 writes the startup file if needed")
 }
 
-// clustersStep fills the cluster list: from prof if given, else, while the list is empty,
-// from the kubeconfigs found or a list the user names.
+// clustersStep fills the cluster list: from prof if given, else from the kubeconfigs found
+// or a file the user names.
 func clustersStep(ctx context.Context, env Env, a *asker, st *steps, p paths.Paths, prof *profile.Profile, dryRun bool) error {
 	st.next("Clusters")
 	cfg, _, err := config.Load(p.ConfigFile())
@@ -115,60 +116,156 @@ func clustersStep(ctx context.Context, env Env, a *asker, st *steps, p paths.Pat
 		st.check("✓ %s in your list", plural(len(cfg.Clusters), "cluster"))
 		if len(pend) > 0 {
 			st.more("%s", found)
-			st.action("none; add them with: kubewarp import")
-		} else {
-			st.action("none")
 		}
+	default:
+		st.check("your cluster list is empty; %s", found)
+		for _, l := range skipped {
+			st.more("- skipped %s", l)
+		}
+		for _, l := range programs {
+			st.more("- %s", l)
+		}
+	}
+	// The kubeconfig that oc and kubectl use by default often holds many clusters.
+	big := filepath.Join(p.KubeDir, "config")
+	inBig := newInFile(p, cfg, big)
+	if inBig > 0 {
+		st.more("%s in %s", plural(inBig, "new cluster"), tilde(env, big))
+	}
+	empty := len(cfg.Clusters) == 0
+	switch {
+	case !empty && len(pend) == 0 && inBig == 0:
+		st.action("none")
 		return nil
-	}
-	st.check("your cluster list is empty; %s", found)
-	for _, l := range skipped {
-		st.more("- skipped %s", l)
-	}
-	for _, l := range programs {
-		st.more("- %s", l)
-	}
-	if !a.yes && !env.Interactive {
-		st.action("none: no terminal to ask; add clusters with: kubewarp import")
+	case !a.yes && !env.Interactive, a.yes && !empty:
+		cmds := []string{}
+		if len(pend) > 0 || inBig == 0 {
+			cmds = append(cmds, "kubewarp import")
+		}
+		if inBig > 0 {
+			cmds = append(cmds, "kubewarp import "+tilde(env, big))
+		}
+		why := "none; add them with: "
+		if empty {
+			cmds = append(cmds, "kubewarp sync add <address of a team list>")
+			why = "none: no terminal to ask; add clusters with: "
+		}
+		st.action("%s%s", why, strings.Join(cmds, " or "))
 		return nil
-	}
-	if a.yes {
-		if len(pend) == 0 {
+	case a.yes:
+		if len(pend) == 0 && inBig == 0 {
 			st.action("none; add clusters later")
 			return nil
 		}
-		return importFound(env, st, p, pend, dryRun)
-	}
-	var options []string
-	if len(pend) > 0 {
-		options = append(options, "add "+plural(len(pend), "found kubeconfig")+" to the list (the files are not changed)")
-	}
-	options = append(options, "load a cluster list from a file or https address", "skip; add clusters later")
-	def := 1
-	if len(pend) == 0 {
-		def = len(options)
-	}
-	st.action("choose where your clusters come from:")
-	for i, o := range options {
-		st.more("%d) %s", i+1, o)
-	}
-	n := a.choice(len(options), def)
-	switch {
-	case a.eof || n == len(options):
+		if len(pend) > 0 {
+			if err := importFound(env, st, p, pend, dryRun); err != nil {
+				return err
+			}
+		}
+		if inBig > 0 {
+			return importSplit(env, p, big, true, dryRun)
+		}
 		return nil
-	case len(pend) > 0 && n == 1:
-		return importFound(env, st, p, pend, dryRun)
 	}
+	return chooseClusters(ctx, env, a, st, p, pend, big, inBig, empty, dryRun)
+}
+
+// chooseClusters asks where clusters come from, again until the user skips or nothing
+// that was found is left.
+func chooseClusters(ctx context.Context, env Env, a *asker, st *steps, p paths.Paths, pend []config.Cluster, big string, inBig int, empty, dryRun bool) error {
+	for {
+		const (
+			addFound = iota
+			splitBig
+			loadList
+			followList
+			skip
+		)
+		var kinds []int
+		var options []string
+		option := func(kind int, text string) { kinds, options = append(kinds, kind), append(options, text) }
+		if len(pend) > 0 {
+			option(addFound, "add "+plural(len(pend), "found kubeconfig")+" to the list (the files are not changed)")
+		}
+		if inBig > 0 {
+			option(splitBig, fmt.Sprintf("pick clusters from %s (%d new; each gets its own file, this one is not changed)", tilde(env, big), inBig))
+		}
+		found := len(options) > 0
+		option(loadList, "load a kubeconfig or a cluster list from a file or https address")
+		option(followList, "follow a team list: kubewarp keeps its clusters up to date (folder, https, Git or S3)")
+		option(skip, "skip; add clusters later")
+		def := 1
+		if !found || !empty {
+			def = len(options)
+		}
+		st.action("choose where your clusters come from:")
+		for i, o := range options {
+			st.more("%d) %s", i+1, o)
+		}
+		n := a.choice(len(options), def)
+		if a.eof {
+			return nil
+		}
+		switch kinds[n-1] {
+		case skip:
+			return nil
+		case addFound:
+			if err := importFound(env, st, p, pend, dryRun); err != nil {
+				return err
+			}
+			pend = nil
+		case splitBig:
+			if err := importSplit(env, p, big, false, dryRun); err != nil {
+				return err
+			}
+			inBig = 0
+		case loadList:
+			return askSource(ctx, env, a, st, p, dryRun)
+		case followList:
+			return askList(ctx, env, a, st, p)
+		}
+		if len(pend) == 0 && inBig == 0 {
+			return nil
+		}
+		empty = false
+	}
+}
+
+// askSource imports from a file or address the user names.
+func askSource(ctx context.Context, env Env, a *asker, st *steps, p paths.Paths, dryRun bool) error {
 	for {
 		src := a.text(lineIndent+"File or https address (Enter = skip)", "")
 		if src == "" {
 			return nil
+		}
+		if file := expandHome(env, src); isKubeconfig(file) {
+			err := importSplit(env, p, file, false, dryRun)
+			if err == nil {
+				return nil
+			}
+			st.more("✗ %v", err)
+			continue
 		}
 		prof, err := loadProfile(ctx, env, src)
 		if err == nil {
 			return applyProfile(env, a, p, prof, dryRun)
 		}
 		st.more("✗ %v", err)
+	}
+}
+
+// askList follows a team list whose address the user names, like kubewarp sync add.
+func askList(ctx context.Context, env Env, a *asker, st *steps, p paths.Paths) error {
+	for {
+		src := a.text(lineIndent+"Address of the list (Enter = skip)", "")
+		if src == "" {
+			return nil
+		}
+		err := runSyncAdd(ctx, env, a, newSyncer(env, p), src, config.Source{})
+		if err == nil || errors.Is(err, errStopped) {
+			return err
+		}
+		st.more("✗ %s", clean.Text(err.Error()))
 	}
 }
 

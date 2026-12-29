@@ -23,6 +23,11 @@ type dialog struct {
 	options []option
 	cursor  int
 	err     string
+	// picked, if not nil, makes the picker a list to tick: one value per option.
+	picked []bool
+	keys   string // more keys, shown in the footer
+	extra  func(m Model, key string) (Model, bool)
+	back   *dialog // Esc returns there instead of cancelling
 	// apply gets the menu without the dialog. An error keeps the dialog open and shows
 	// the error; apply may open the next dialog.
 	apply func(m Model, value string) (Model, error)
@@ -40,6 +45,10 @@ func (m Model) handleDialog(key string) Model {
 	switch key {
 	case "esc", "ctrl+c":
 		m.dialog = nil
+		if d.back != nil && key == "esc" {
+			m.dialog = d.back
+			return m
+		}
 		if m.exitAfter {
 			return m.finish(Result{Kind: Cancelled})
 		}
@@ -63,6 +72,12 @@ func (m Model) handleDialog(key string) Model {
 		return nm
 	}
 	d.err = ""
+	if d.extra != nil {
+		m.dialog = &d
+		if nm, ok := d.extra(m, key); ok {
+			return nm
+		}
+	}
 	if !d.input {
 		switch key {
 		case "up", "k", "ctrl+p":

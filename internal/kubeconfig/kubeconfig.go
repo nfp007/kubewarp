@@ -3,12 +3,14 @@
 package kubeconfig
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v4"
+	"golang.org/x/sys/unix"
 
 	"github.com/nfp007/kubewarp/internal/fsutil"
 )
@@ -155,6 +158,26 @@ func SameHost(a, b string) bool {
 	return err1 == nil && err2 == nil && strings.EqualFold(ua.Host, ub.Host)
 }
 
+// SameServer reports whether the addresses a and b are the same server: only the case of
+// the host, the default port and a slash at the end may differ.
+func SameServer(a, b string) bool {
+	na, ok1 := normalServer(a)
+	nb, ok2 := normalServer(b)
+	return ok1 && ok2 && na == nb
+}
+
+func normalServer(s string) (string, bool) {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"https": "443", "http": "80"}[u.Scheme]
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port + strings.TrimSuffix(u.EscapedPath(), "/"), true
+}
+
 // SetServer changes the server URL of the current context's cluster in path and leaves
 // everything else as it is. A symlink is written through (the link stays), the file
 // mode is kept.
@@ -278,30 +301,92 @@ func setCAData(cl *yaml.Node, data []byte) {
 // lockWait is how long an edit waits for another program that is writing the file.
 var lockWait = 3 * time.Second
 
+// lockMark is what kubewarp writes into its lock files. Those of oc and kubectl are empty.
+const lockMark = "kubewarp\n"
+
 // lock takes the lock of oc and kubectl for the kubeconfig path, <path>.lock, so that an
 // edit does not undo a token they write at the same moment. They fail at once if it is
 // taken, so it is held only for reading and writing the file.
+//
+// The file stays if its owner is killed. kubewarp also holds an flock(2) on its own ones,
+// which ends with the process: that tells one that was left behind. One of another program
+// is never removed.
 func lock(path string) (unlock func(), err error) {
 	name := path + ".lock"
+	tmp, err := fsutil.CreateTemp(name)
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.WriteString(lockMark)
+	if err = errors.Join(err, unix.Flock(int(tmp.Fd()), unix.LOCK_EX|unix.LOCK_NB)); err != nil {
+		return nil, errors.Join(err, tmp.Close())
+	}
 	for end := time.Now().Add(lockWait); ; time.Sleep(20 * time.Millisecond) {
-		f, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // next to the kubeconfig
+		// With its content and lock from the first moment; fails if the name exists.
+		err := os.Link(tmp.Name(), name)
+		if errors.Is(err, unix.EPERM) || errors.Is(err, unix.ENOTSUP) { // a file system without links
+			var f *os.File
+			if f, err = os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil { //nolint:gosec // next to the kubeconfig
+				_ = f.Close()
+			}
+		}
 		if err == nil {
-			_ = f.Close()
-			return func() { _ = os.Remove(name) }, nil
+			return func() {
+				_ = os.Remove(name)
+				_ = tmp.Close()
+			}, nil
 		}
 		if !errors.Is(err, fs.ErrExist) {
-			return nil, err
+			return nil, errors.Join(err, tmp.Close())
+		}
+		if removeLeftLock(name) {
+			continue
 		}
 		if time.Now().After(end) {
-			return nil, fmt.Errorf("another program is changing %s; if none is running, delete %s", path, name)
+			_ = tmp.Close()
+			return nil, fmt.Errorf("another program is changing the kubeconfig; if none is running, delete %s", name)
 		}
 	}
+}
+
+// removeLeftLock removes the lock file name if a kubewarp left it that no longer runs.
+func removeLeftLock(name string) bool {
+	f, err := os.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0) //nolint:gosec // next to the kubeconfig
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	mark := make([]byte, len(lockMark)+1)
+	if n, _ := io.ReadFull(f, mark); string(mark[:n]) != lockMark || unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		return false
+	}
+	// Nobody else can remove this file now, but it may have been replaced before.
+	mine, err1 := f.Stat()
+	there, err2 := os.Lstat(name)
+	return err1 == nil && err2 == nil && os.SameFile(mine, there) && os.Remove(name) == nil
 }
 
 // editCluster applies fn to the cluster mapping of the current context in path and
 // writes the file back atomically (through a symlink, keeping the mode). An error from
 // fn leaves the file unchanged.
 func editCluster(path string, fn func(cluster *yaml.Node, info Info) error) error {
+	return editFile(path, func(root *yaml.Node, info Info) error {
+		cl := clusterNode(root, info.Cluster)
+		if cl == nil {
+			return fmt.Errorf("%s: no cluster %q", path, info.Cluster)
+		}
+		return fn(cl, info)
+	})
+}
+
+// editFile applies fn to the document in path, holding the clients' lock.
+func editFile(path string, fn func(root *yaml.Node, info Info) error) error {
+	return editFileThen(path, fn, func([]byte) error { return nil })
+}
+
+// editFileThen is editFile that calls keep with the old content before it writes.
+func editFileThen(path string, fn func(root *yaml.Node, info Info) error, keep func(old []byte) error) error {
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
@@ -330,24 +415,29 @@ func editCluster(path string, fn func(cluster *yaml.Node, info Info) error) erro
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
 		return fmt.Errorf("%s: empty kubeconfig", path)
 	}
-	cl := clusterNode(doc.Content[0], info.Cluster)
-	if cl == nil {
-		return fmt.Errorf("%s: no cluster %q", path, info.Cluster)
-	}
-	if err := fn(cl, info); err != nil {
+	if err := fn(doc.Content[0], info); err != nil {
 		return err
 	}
-	var buf strings.Builder
+	out, err := encode(&doc)
+	if err != nil {
+		return err
+	}
+	if err := keep(data); err != nil {
+		return err
+	}
+	return fsutil.WriteAtomic(real, out, st.Mode().Perm())
+}
+
+func encode(doc *yaml.Node) ([]byte, error) {
+	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	enc.CompactSeqIndent()
-	if err := enc.Encode(&doc); err != nil {
-		return err
+	if err := enc.Encode(doc); err != nil {
+		return nil, err
 	}
-	if err := enc.Close(); err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(real, []byte(buf.String()), st.Mode().Perm())
+	err := enc.Close()
+	return buf.Bytes(), err
 }
 
 // clusterNode returns the cluster mapping of the named cluster entry.
@@ -416,14 +506,24 @@ func LooksLikeOpenShift(server string) bool {
 
 // ForServer returns a kubeconfig for server without credentials. name is the name of its
 // cluster, context and user.
-func ForServer(name, server string) []byte {
-	return fmt.Appendf(nil, `apiVersion: v1
+func ForServer(name, server string) []byte { return ForCluster(name, Connection{Server: server}) }
+
+// ForCluster is ForServer with certificate settings and a login program.
+func ForCluster(name string, c Connection) []byte {
+	tls := ""
+	if len(c.CA) > 0 {
+		tls += "    certificate-authority-data: " + base64.StdEncoding.EncodeToString(c.CA) + "\n"
+	}
+	if c.Insecure {
+		tls += "    insecure-skip-tls-verify: true\n"
+	}
+	out := fmt.Appendf(nil, `apiVersion: v1
 kind: Config
 clusters:
 - name: %[1]q
   cluster:
     server: %[2]q
-contexts:
+%[3]scontexts:
 - name: %[1]q
   context:
     cluster: %[1]q
@@ -432,7 +532,15 @@ current-context: %[1]q
 users:
 - name: %[1]q
   user: {}
-`, name, server)
+`, name, c.Server, tls)
+	if c.Login == nil {
+		return out
+	}
+	login, err := yaml.Marshal([]any{map[string]any{"name": name, "user": map[string]*Exec{"exec": c.Login}}})
+	if err != nil {
+		return out // cannot happen: only strings
+	}
+	return append(out[:bytes.LastIndex(out, []byte("users:\n"))+len("users:\n")], login...)
 }
 
 // None is the placeholder kubeconfig used when no cluster is selected. Its server is in

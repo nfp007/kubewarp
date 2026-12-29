@@ -19,6 +19,7 @@ import (
 	"github.com/nfp007/kubewarp/internal/selfupdate"
 	"github.com/nfp007/kubewarp/internal/setup"
 	"github.com/nfp007/kubewarp/internal/shell"
+	"github.com/nfp007/kubewarp/internal/teamsync"
 	"github.com/nfp007/kubewarp/internal/version"
 )
 
@@ -102,7 +103,8 @@ func uninstallCmd(env Env) *cobra.Command {
 		Use:   "uninstall",
 		Short: "Remove kubewarp and its shell setup",
 		Long: `Remove the shell setup from every shell and the kubewarp binary. --purge also removes
-kubewarp's own config, cache and state. Your kubeconfigs (~/.kube) are never touched.
+kubewarp's own config, cache and state, including the kubeconfigs that kubewarp sync
+archived. Your kubeconfigs (~/.kube) are never touched.
 
 Shows what will be removed and asks first; without a terminal it needs --yes.`,
 		Args: cobra.NoArgs,
@@ -139,10 +141,19 @@ func runUninstall(ctx context.Context, env Env, yes, purge bool) error {
 		fmt.Fprintf(w, "  %s\n", tilde(env, env.Exe))
 	}
 	own := []string{p.ConfigDir, p.CacheDir, p.StateDir}
+	question, archived := "Remove kubewarp?", ""
+	if n := teamsync.Count(p); purge && n > 0 {
+		archived = plural(n, "archived kubeconfig")
+		question = "Remove kubewarp and " + archived + ", logins included?"
+	}
 	if purge {
 		for _, d := range own {
 			if _, err := os.Stat(d); err == nil {
 				fmt.Fprintf(w, "  %s/\n", tilde(env, d))
+				if d == p.StateDir && archived != "" {
+					fmt.Fprintf(w, "    ! with %s of clusters that a sync removed or moved. They can hold logins and are then gone for good;\n"+
+						"      to keep one: kubewarp sync restore\n", archived)
+				}
 			}
 		}
 		fmt.Fprintf(w, "Your kubeconfigs in %s stay.\n", tilde(env, p.KubeDir))
@@ -155,7 +166,7 @@ func runUninstall(ctx context.Context, env Env, yes, purge bool) error {
 			fmt.Fprintln(w, "no terminal to ask: nothing removed; run kubewarp uninstall --yes")
 			return exitError{ExitError}
 		}
-		fmt.Fprint(w, "Remove kubewarp? [y/N] ")
+		fmt.Fprint(w, question+" [y/N] ")
 		line, _ := bufio.NewReader(env.Stdin).ReadString('\n')
 		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
 			fmt.Fprintln(w, "Nothing removed.")

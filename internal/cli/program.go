@@ -47,6 +47,19 @@ func allowProgram(env Env, p paths.Paths, chk *check.Checker, cl config.Cluster)
 	return cl, true
 }
 
+// choose notes that the user has chosen cl by switching or logging in to it. If that cannot
+// be written down, its login program must not run: that is an error, unless it has none.
+func choose(p paths.Paths, cl config.Cluster) (config.Cluster, error) {
+	now, err := newStore(p).Choose(cl)
+	if err != nil && !hasProgram(p.KubeConfig(cl.Name)) {
+		return cl, nil
+	}
+	if err != nil {
+		return cl, fmt.Errorf("%s: cannot note in config.yaml that you use it now: %w", cl.Name, err)
+	}
+	return now, nil
+}
+
 const (
 	programWidth    = 72
 	programLinesMax = 12

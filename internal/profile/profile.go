@@ -1,6 +1,6 @@
-// Package profile reads a shared cluster list: a YAML file, local or behind https, with
-// the names, types, API servers and colours of a team's clusters. It holds no credentials
-// and cannot switch certificate checks off: unknown keys are errors.
+// Package profile reads and writes a shared cluster list: a YAML file, local or behind
+// https, with a team's clusters. It never holds credentials. Version 1 has names, types,
+// API servers and colours; version 2 (see list.go) adds IDs and connection settings.
 package profile
 
 import (
@@ -22,24 +22,11 @@ import (
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 )
 
-// CurrentVersion is the file format version this build reads.
-const CurrentVersion = 1
+// CurrentVersion is the newest file format version this build reads, and the one it writes.
+const CurrentVersion = 2
 
-const maxSize = 1 << 20
-
-// Cluster is one shared cluster.
-type Cluster struct {
-	Name   string `yaml:"name"`
-	Type   string `yaml:"type"` // empty: guessed from the server URL
-	Server string `yaml:"server"`
-	Color  string `yaml:"color"`
-}
-
-// Profile is the whole file.
-type Profile struct {
-	Version  int       `yaml:"version"`
-	Clusters []Cluster `yaml:"clusters"`
-}
+// MaxSize is the most a list may hold, in bytes.
+const MaxSize = 1 << 20
 
 // Load reads and checks the profile at src, a file or an https address.
 func Load(ctx context.Context, client *http.Client, src string) (*Profile, error) {
@@ -54,28 +41,50 @@ func Load(ctx context.Context, client *http.Client, src string) (*Profile, error
 	return p, nil
 }
 
-// read returns the content of src and its name for messages (an address without user
-// info and query, which may hold a token).
+// read returns the content of src and its name for messages.
 func read(ctx context.Context, client *http.Client, src string) (data []byte, name string, err error) {
 	if !strings.Contains(src, "://") {
-		f, err := os.Open(src) //nolint:gosec // a file the user chose
-		if err != nil {
-			return nil, src, err
-		}
-		defer f.Close()
-		data, err = limited(f, src)
+		data, err = ReadFile(src)
 		return data, src, err
 	}
+	a, err := Fetch(ctx, client, src, "")
+	return a.Data, ShownAddress(src), err
+}
+
+// ShownAddress returns an https address without user info and query, which may hold a token.
+func ShownAddress(src string) string {
 	u, err := url.Parse(src)
 	if err != nil || u.Host == "" {
-		return nil, "", errors.New("not a valid address")
+		return "the address"
 	}
-	name = u.Scheme + "://" + u.Host + u.Path
+	return u.Scheme + "://" + u.Host + u.Path
+}
+
+// Answer is what a web server sent for a list.
+type Answer struct {
+	Data []byte
+	ETag string
+	// Unchanged: the server has nothing newer than the ETag of the request; no Data.
+	Unchanged bool
+	// Unsized: nothing in the answer tells its length, so one that was cut off cannot be
+	// told from a complete one.
+	Unsized bool
+}
+
+// Fetch loads the list at the https address src. etag is that of an earlier answer, or "".
+// Errors never hold user info or the query of an address.
+func Fetch(ctx context.Context, client *http.Client, src, etag string) (Answer, error) {
+	u, err := url.Parse(src)
+	if err != nil || u.Host == "" {
+		return Answer{}, errors.New("not a valid address")
+	}
+	name := ShownAddress(src)
 	if u.Scheme != "https" {
-		return nil, name, fmt.Errorf("%s: only https addresses are allowed", name)
+		return Answer{}, fmt.Errorf("%s: only https addresses are allowed", name)
 	}
 	c := *client
 	c.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		r.Header.Del("Referer") // would hand the query to the other server
 		if r.URL.Scheme != "https" {
 			return errors.New("redirected to an address without https")
 		}
@@ -86,7 +95,10 @@ func read(ctx context.Context, client *http.Client, src string) (data []byte, na
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
 	if err != nil {
-		return nil, name, fmt.Errorf("%s: not a valid address", name)
+		return Answer{}, fmt.Errorf("%s: not a valid address", name)
+	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
 	}
 	resp, err := c.Do(req)
 	if err != nil {
@@ -94,22 +106,44 @@ func read(ctx context.Context, client *http.Client, src string) (data []byte, na
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return nil, name, fmt.Errorf("cannot load %s: %w", name, err)
+		if strings.Contains(err.Error(), "Location header") { // holds the other address
+			err = errors.New("redirected to an invalid address")
+		}
+		return Answer{}, fmt.Errorf("cannot load %s: %w", name, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, name, fmt.Errorf("cannot load %s: the server answered %s", name, clean.Short(resp.Status, 100))
+	if etag != "" && resp.StatusCode == http.StatusNotModified {
+		return Answer{ETag: etag, Unchanged: true}, nil
 	}
-	data, err = limited(resp.Body, name)
-	return data, name, err
+	if resp.StatusCode != http.StatusOK {
+		return Answer{}, fmt.Errorf("cannot load %s: the server answered %s", name, clean.Short(resp.Status, 100))
+	}
+	data, err := limited(resp.Body, name)
+	if err != nil {
+		return Answer{}, err
+	}
+	return Answer{
+		Data: data, ETag: resp.Header.Get("ETag"),
+		Unsized: resp.ProtoMajor < 2 && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && !resp.Uncompressed,
+	}, nil
+}
+
+// ReadFile reads a list on disk.
+func ReadFile(path string) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // a file the user chose
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return limited(f, path)
 }
 
 func limited(r io.Reader, name string) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxSize+1))
+	data, err := io.ReadAll(io.LimitReader(r, MaxSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %s: %w", name, err)
 	}
-	if len(data) > maxSize {
+	if len(data) > MaxSize {
 		return nil, fmt.Errorf("%s is too large for a cluster list", name)
 	}
 	return data, nil
@@ -117,6 +151,9 @@ func limited(r io.Reader, name string) ([]byte, error) {
 
 // Parse checks data strictly and fills in missing types and colours.
 func Parse(data []byte) (*Profile, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, errors.New("not a cluster list: it is empty")
+	}
 	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("<")) {
 		return nil, errors.New("this is a web page, not a cluster list (does the address need a login? then download the file first)")
 	}
@@ -124,7 +161,7 @@ func Parse(data []byte) (*Profile, error) {
 		Kind string `yaml:"kind"`
 	}
 	if yaml.Unmarshal(data, &kind) == nil && kind.Kind == "Config" {
-		return nil, errors.New("this is a kubeconfig, not a cluster list; save it as ~/.kube/config.<name> and run kubewarp import")
+		return nil, errors.New("this is a kubeconfig, not a cluster list; add its clusters with kubewarp import <file> (download it first)")
 	}
 	// Before the strict reading: a newer format has keys this one does not know.
 	var head struct {
@@ -133,14 +170,29 @@ func Parse(data []byte) (*Profile, error) {
 	if yaml.Unmarshal(data, &head) == nil && head.Version > CurrentVersion {
 		return nil, versionError(head.Version)
 	}
-	p := &Profile{}
-	if err := yaml.Load(data, p, yaml.WithKnownFields()); err != nil {
+	if head.Version == 2 {
+		return parseList(data)
+	}
+	var v1 struct {
+		Version  int `yaml:"version"`
+		Clusters []struct {
+			Name   string `yaml:"name"`
+			Type   string `yaml:"type"` // empty: guessed from the server URL
+			Server string `yaml:"server"`
+			Color  string `yaml:"color,omitempty"`
+		} `yaml:"clusters"`
+	}
+	if err := yaml.Load(data, &v1, yaml.WithKnownFields()); err != nil {
 		return nil, fmt.Errorf("not a valid cluster list: %s", clean.Text(err.Error()))
+	}
+	p := &Profile{Version: v1.Version}
+	for _, c := range v1.Clusters {
+		p.Clusters = append(p.Clusters, Cluster{Name: c.Name, Type: c.Type, Server: c.Server, Color: c.Color})
 	}
 	switch {
 	case p.Version == 0:
 		return nil, errors.New("not a cluster list: version: 1 is missing")
-	case p.Version != CurrentVersion:
+	case p.Version != 1:
 		return nil, versionError(p.Version)
 	case len(p.Clusters) == 0:
 		return nil, errors.New("the list has no clusters")
@@ -157,24 +209,7 @@ func Parse(data []byte) (*Profile, error) {
 			errs = append(errs, fmt.Errorf("cluster %q is listed twice", c.Name))
 		}
 		seen[c.Name] = true
-		if err := checkServer(c.Server); err != nil {
-			errs = append(errs, fmt.Errorf("cluster %q: %w", c.Name, err))
-		}
-		if c.Type == "" {
-			c.Type = config.TypeKubernetes
-			if kubeconfig.LooksLikeOpenShift(c.Server) {
-				c.Type = config.TypeOpenShift
-			}
-		}
-		if !slices.Contains(config.Types, c.Type) {
-			errs = append(errs, fmt.Errorf("cluster %q: invalid type %q (one of %s)", c.Name, c.Type, strings.Join(config.Types, ", ")))
-		}
-		if c.Color == "" {
-			c.Color = config.DefaultColor
-		}
-		if !slices.Contains(config.Colors, c.Color) {
-			errs = append(errs, fmt.Errorf("cluster %q: invalid color %q (one of %s)", c.Name, c.Color, strings.Join(config.Colors, ", ")))
-		}
+		errs = append(errs, c.check()...)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -182,13 +217,36 @@ func Parse(data []byte) (*Profile, error) {
 	return p, nil
 }
 
-func versionError(v int) error {
-	return fmt.Errorf("version %d is not supported by this kubewarp (it reads version %d); run kubewarp update", v, CurrentVersion)
+// check checks what every cluster has and fills in a missing type and colour.
+func (c *Cluster) check() (errs []error) {
+	if err := CheckServer(c.Server); err != nil {
+		errs = append(errs, fmt.Errorf("cluster %q: %w", c.Name, err))
+	}
+	if c.Type == "" {
+		c.Type = config.TypeKubernetes
+		if kubeconfig.LooksLikeOpenShift(c.Server) {
+			c.Type = config.TypeOpenShift
+		}
+	}
+	if !slices.Contains(config.Types, c.Type) {
+		errs = append(errs, fmt.Errorf("cluster %q: invalid type %q (one of %s)", c.Name, c.Type, strings.Join(config.Types, ", ")))
+	}
+	if c.Color == "" {
+		c.Color = config.DefaultColor
+	}
+	if !slices.Contains(config.Colors, c.Color) {
+		errs = append(errs, fmt.Errorf("cluster %q: invalid color %q (one of %s)", c.Name, c.Color, strings.Join(config.Colors, ", ")))
+	}
+	return errs
 }
 
-// checkServer accepts https URLs in printable ASCII without credentials, so what is shown
+func versionError(v int) error {
+	return fmt.Errorf("version %d is not supported by this kubewarp (it reads up to version %d); run kubewarp update", v, CurrentVersion)
+}
+
+// CheckServer accepts https URLs in printable ASCII without credentials, so what is shown
 // before the user confirms is what the clients connect to.
-func checkServer(s string) error {
+func CheckServer(s string) error {
 	u, err := url.Parse(s)
 	bad := strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' })
 	if err != nil || bad || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {

@@ -35,6 +35,7 @@ type fixture struct {
 	exe         string
 	http        *http.Client
 	in          io.Reader // instead of stdin
+	menuRun     func(menu.Model) (menu.Result, error)
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -82,6 +83,9 @@ func (f *fixture) run(args ...string) int {
 			f.menuShown = true
 			f.menuView = m.Render()
 			f.menuFirst = f.menuView
+			if f.menuRun != nil {
+				return f.menuRun(m)
+			}
 			if f.menuKeys != nil {
 				for _, k := range f.menuKeys {
 					m = m.Handle(k)
@@ -199,19 +203,21 @@ func TestInitEndToEnd(t *testing.T) {
 		"fish": `kubewarp init fish | source
 echo "start=$KUBECONFIG"
 kw prod 2>/dev/null; echo "prod=$KUBEWARP_CLUSTER"
+kw 1 2>/dev/null; echo "1=$KUBEWARP_CLUSTER"
 kw none 2>/dev/null; echo "none=$KUBECONFIG|$KUBEWARP_CLUSTER"
 kw nope 2>/dev/null; echo "rc=$status"
 `,
 		"bash": `eval "$(kubewarp init bash)"
 echo "start=$KUBECONFIG"
 kw prod 2>/dev/null; echo "prod=$KUBEWARP_CLUSTER"
+kw 1 2>/dev/null; echo "1=$KUBEWARP_CLUSTER"
 kw none 2>/dev/null; echo "none=$KUBECONFIG|$KUBEWARP_CLUSTER"
 kw nope 2>/dev/null; echo "rc=$?"
 `,
 	}
 	scripts["zsh"] = strings.Replace(scripts["bash"], "init bash", "init zsh", 1)
 	none := filepath.Join(f.h.Dir, ".local/state/kubewarp/none.kubeconfig")
-	want := "start=" + none + "\nprod=prod\nnone=" + none + "|\nrc=3\n"
+	want := "start=" + none + "\nprod=prod\n1=dev\nnone=" + none + "|\nrc=3\n"
 	for _, sh := range []string{"fish", "bash", "zsh"} {
 		t.Run(sh, func(t *testing.T) {
 			path, err := exec.LookPath(sh)
@@ -301,16 +307,23 @@ func TestCheckAndLoginCommands(t *testing.T) {
 	f.run("import")
 	testutil.SetState(t, f.state, "prod", "expired")
 	testutil.SetState(t, f.state, "dev", "valid")
-	if code := f.run("check"); code != ExitOK {
+	if code := f.run("list"); code != ExitOK {
 		t.Fatal(code)
 	}
 	out := f.stdout.String()
 	if !strings.Contains(out, "prod  expired") || !strings.Contains(out, "dev   reachable") {
 		t.Errorf("check:\n%s", out)
 	}
-	if f.run("list"); !strings.Contains(f.stdout.String(), "expired") {
-		t.Errorf("list does not show cache:\n%s", f.stdout.String())
+	// Now, not from the cache; one cluster asks only that one.
+	testutil.SetState(t, f.state, "prod", "valid")
+	_ = os.Remove(filepath.Join(f.state, "calls"))
+	if f.run("list", "prod"); !strings.Contains(f.stdout.String(), "valid") || strings.Contains(f.stdout.String(), "dev") {
+		t.Errorf("list prod:\n%s", f.stdout.String())
 	}
+	if calls := readFile(t, filepath.Join(f.state, "calls")); strings.Contains(calls, " dev ") || strings.Contains(calls, "login") {
+		t.Errorf("list prod ran:\n%s", calls)
+	}
+	testutil.SetState(t, f.state, "prod", "expired")
 	if code := f.run("login"); code != ExitUsage {
 		t.Errorf("login without selection: %d", code)
 	}
@@ -339,7 +352,7 @@ func TestManageFromShell(t *testing.T) {
 	// Fresh valid status: no row is busy with a check (busy rows refuse rename/delete).
 	testutil.SetState(t, f.state, "dev", "valid")
 	testutil.SetState(t, f.state, "prod", "valid")
-	f.run("check")
+	f.run("list")
 
 	if code := f.run("shell", "bash", "manage"); code != ExitOK || !strings.Contains(f.menuView, " kube configs ") ||
 		!strings.Contains(ansi.Strip(f.menuView), "[n] New") || !strings.Contains(ansi.Strip(f.menuView), "[r] Rename") {
@@ -394,10 +407,10 @@ func TestUsageErrors(t *testing.T) {
 		{"login", "--timeout"},
 		{"list", "-z"},
 		{"list", "--nope"},
-		{"list", "extra"},
 		{"nope"},
 		{"login", "a", "b"},
-		{"check", "nope"},
+		{"list", "nope"},
+		{"check"},
 		{"login", "nope"},
 		{"shell", "zsh", "nope"},
 		{"shell", "zsh", "list", "--nope"},
@@ -432,7 +445,7 @@ func TestHostileText(t *testing.T) {
 	f.h.Write(t, ".kube/config.cloud", strings.Replace(testutil.KubeConfig("https://127.0.0.1:1"), "user: {}", `user: {exec: {command: "\x1b]0;x\a"}}`, 1))
 	f.run("import")
 	f.h.Setenv("KUBECONFIG", filepath.Join(f.h.Dir, ".kube/config.prod"))
-	for _, args := range [][]string{{"list"}, {"prompt", "--context"}, {"prompt", "--fields"}, {"shell", "zsh", "manage"}, {"check"}, {"config", "check"}, {"doctor"}} {
+	for _, args := range [][]string{{"prompt", "--context"}, {"prompt", "--fields"}, {"shell", "zsh", "manage"}, {"list"}, {"config", "check"}, {"doctor"}} {
 		f.run(args...)
 		out := f.stdout.String() + f.stderr.String() + f.menuFirst
 		if args[0] == "shell" && !strings.Contains(out, "x?[2Jy") {

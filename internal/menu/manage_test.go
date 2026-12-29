@@ -75,6 +75,14 @@ func (f *fakeStore) manager() *Manager {
 			f.calls = append(f.calls, "delete "+n)
 			return nil
 		},
+		Clone: func(n, as string, login bool) error {
+			r := f.rows[f.find(n)]
+			r.Name = as
+			f.rows = slices.Insert(f.rows, f.find(n)+1, r)
+			f.calls = append(f.calls, fmt.Sprintf("clone %s %s %v", n, as, login))
+			return nil
+		},
+		CloneName: func(n string) string { return n + "-2" },
 		Move: func(n string, d int) error {
 			i := f.find(n)
 			if j := i + d; j >= 0 && j < len(f.rows) {
@@ -444,5 +452,44 @@ func TestCreateOnlyUnlisted(t *testing.T) {
 	m, _ = newManaged(t, "")
 	if m = m.CreateOnly(""); m.dialog == nil || !strings.Contains(m.dialog.title, "name") {
 		t.Errorf("kw new without unlisted files:\n%s", strip(m))
+	}
+}
+
+func TestClone(t *testing.T) {
+	m, store := newManaged(t, "b")
+	first := store.rows[0].Name
+	m = press(m, "e", "up", "up", "up")
+	m = m.focus(first)
+	m = press(m, "p")
+	if m.dialog == nil || !strings.Contains(strip(m), "Clone "+first+": new name") || m.dialog.value != first+"-2" {
+		t.Fatalf("%s", strip(m))
+	}
+	// A name that is taken stays in the dialog; Esc in the second goes back to the first.
+	m = press(m, "ctrl+u", "n", "o", "n", "e", "enter")
+	if m.dialog == nil || !m.dialog.input || m.dialog.err == "" {
+		t.Fatalf("a reserved name: %s", strip(m))
+	}
+	m = press(m, "ctrl+u", "x", "y", "enter")
+	if m.dialog == nil || m.dialog.input || m.dialog.cursor != 0 || m.dialog.options[0].label != "log in separately" || len(m.dialog.options) != 2 {
+		t.Fatalf("login: %s", strip(m))
+	}
+	if m = press(m, "esc"); m.dialog == nil || m.dialog.value != "xy" {
+		t.Fatalf("back: %s", strip(m))
+	}
+	m = press(m, "enter", "enter")
+	if got := store.calls[len(store.calls)-1]; got != "clone "+first+" xy false" || m.dialog != nil || m.cursorName() != "xy" || m.rows[1].Name != "xy" {
+		t.Errorf("%s, cursor %s, %+v", got, m.cursorName(), m.dialog)
+	}
+	press(m, "p", "enter", "down", "enter")
+	if got := store.calls[len(store.calls)-1]; got != "clone xy xy-2 true" {
+		t.Error(got)
+	}
+	n := len(store.calls)
+	if m = press(m, "p", "esc"); m.dialog != nil || len(store.calls) != n || !strings.Contains(strip(m), "[p] Clone") {
+		t.Errorf("esc: %s", strip(m))
+	}
+	m.busy = map[string]string{"xy": busyLogin}
+	if m = press(m, "p"); m.dialog != nil {
+		t.Error("cloned during a login")
 	}
 }

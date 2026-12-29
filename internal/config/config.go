@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -47,10 +48,15 @@ func CheckNewName(name string) error {
 		return fmt.Errorf("invalid name %q (allowed: A-Z a-z 0-9 . _ -)", name)
 	case strings.HasPrefix(name, "-"):
 		return fmt.Errorf("invalid name %q (it starts with -, like an option)", name)
-	case name == "lock" || strings.HasSuffix(name, ".lock"):
+	case strings.EqualFold(name, "lock") || strings.HasSuffix(strings.ToLower(name), ".lock"): // some file systems do not tell a from A
 		return fmt.Errorf("invalid name %q (oc and kubectl use config.%s as a lock file)", name, name)
 	}
 	return nil
+}
+
+// Reserved reports whether name is one of the reserved names, in small or capital letters.
+func Reserved(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(r string) bool { return strings.EqualFold(r, name) })
 }
 
 // Cluster is one entry of the cluster list. Its kubeconfig is <kube dir>/config.<Name>.
@@ -68,6 +74,94 @@ type Cluster struct {
 	// Program identifies the login program of the kubeconfig that the user allowed
 	// (kubeconfig.Info.ProgramID). Only programs kubewarp does not know need it.
 	Program string `yaml:"program,omitempty"`
+	// ID identifies the cluster in shared lists, whatever its name is. Source is the ID of
+	// the shared list that keeps it up to date; without it the cluster is the user's own
+	// and no sync changes it.
+	ID     string `yaml:"id,omitempty"`
+	Source string `yaml:"source,omitempty"`
+	// Clone: made by kw clone. That it has the same server as a cluster of a shared list is
+	// meant so: a sync reports nothing about it and does not offer to link it.
+	Clone bool `yaml:"clone,omitempty"`
+	// Unused: a list has set the server or the login of this cluster, and the user has not
+	// switched or logged in to it since. Until then no check calls its login program: that
+	// would give the server a token without the user having chosen it.
+	Unused bool `yaml:"unused,omitempty"`
+	// Description and Labels come from a shared list or the user.
+	Description string            `yaml:"description,omitempty"`
+	Labels      map[string]string `yaml:"labels,omitempty,flow"`
+}
+
+// Sync modes: what an automatic sync does.
+const (
+	SyncOn     = "on"     // applies the changes
+	SyncNotify = "notify" // only says that there are some
+	SyncOff    = "off"
+)
+
+// SyncModes lists the valid modes.
+var SyncModes = []string{SyncOn, SyncNotify, SyncOff}
+
+// Sync holds the settings for shared lists.
+type Sync struct {
+	Mode string `yaml:"mode,omitempty"` // empty: on
+}
+
+// Source is a shared cluster list that this setup follows.
+type Source struct {
+	ID   string `yaml:"id"`             // the ID in the list itself
+	From string `yaml:"from"`           // where to read it
+	Mode string `yaml:"mode,omitempty"` // overrides Sync.Mode
+	// Branch and Path are for Git, Profile and Endpoint for S3.
+	Branch   string `yaml:"branch,omitempty"`
+	Path     string `yaml:"path,omitempty"`
+	Profile  string `yaml:"profile,omitempty"`
+	Endpoint string `yaml:"endpoint,omitempty"`
+	// Deleted are clusters of the list that the user deleted: they do not come back.
+	Deleted []Deleted `yaml:"deleted,omitempty"`
+}
+
+// HoldsLogin reports whether the address may hold a token or password: in its user info
+// (a user name alone is none for ssh) or its query.
+func (s Source) HoldsLogin() bool {
+	u, err := url.Parse(s.From)
+	if err != nil {
+		return strings.Contains(s.From, "://") // to be safe
+	}
+	if u.Host == "" {
+		return false
+	}
+	_, password := u.User.Password()
+	return password || u.RawQuery != "" || u.User != nil && strings.HasSuffix(u.Scheme, "https")
+}
+
+// Deleted is a cluster of a shared list that the user does not want.
+type Deleted struct {
+	ID   string `yaml:"id"`
+	Name string `yaml:"name"`
+}
+
+// MaxID is the longest ID.
+const MaxID = 80
+
+var idRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// ValidID reports whether id can identify a cluster or a list. IDs are used in file names.
+func ValidID(id string) bool { return len(id) <= MaxID && idRE.MatchString(id) }
+
+// ModeOf returns what an automatic sync does with the list src.
+func (c *Config) ModeOf(src Source) string {
+	switch {
+	case src.Mode != "":
+		return src.Mode
+	case c.Sync.Mode != "":
+		return c.Sync.Mode
+	}
+	return SyncOn
+}
+
+// FindSource returns the index of the list with the ID id, -1 if there is none.
+func (c *Config) FindSource(id string) int {
+	return slices.IndexFunc(c.Sources, func(s Source) bool { return s.ID == id })
 }
 
 // Fingerprints is a list of certificate fingerprints. A single value (the form of
@@ -97,6 +191,8 @@ type Config struct {
 	Clusters    []Cluster   `yaml:"clusters"`
 	Keys        KeyConfigs  `yaml:"keys,omitempty"`
 	Diagnostics Diagnostics `yaml:"diagnostics,omitempty"`
+	Sync        Sync        `yaml:"sync,omitempty"`
+	Sources     []Source    `yaml:"sources,omitempty"`
 }
 
 // Diagnostics configures how unreachable clusters are explained.
@@ -167,6 +263,9 @@ func (c *Config) Save(path string) error {
 	if st, err := os.Stat(path); err == nil {
 		mode = st.Mode().Perm()
 	}
+	if slices.ContainsFunc(c.Sources, Source.HoldsLogin) {
+		mode &= 0o600
+	}
 	if old, err := os.ReadFile(path); err == nil { //nolint:gosec // kubewarp's own config
 		if merged, ok := merge(old, data); ok {
 			return fsutil.WriteAtomic(path, merged, mode)
@@ -199,6 +298,24 @@ func (c *Config) Validate() error {
 		}
 		if cl.Color != "" && !slices.Contains(Colors, cl.Color) {
 			errs = append(errs, fmt.Errorf("cluster %q: invalid color %q (one of %v)", cl.Name, cl.Color, Colors))
+		}
+	}
+	mode := func(where, m string) {
+		if m != "" && !slices.Contains(SyncModes, m) {
+			errs = append(errs, fmt.Errorf("%s: invalid mode %q (one of %v)", where, m, SyncModes))
+		}
+	}
+	mode("sync", c.Sync.Mode)
+	for i, s := range c.Sources {
+		where := fmt.Sprintf("sources[%d]", i)
+		mode(where, s.Mode)
+		switch {
+		case !ValidID(s.ID):
+			errs = append(errs, fmt.Errorf("%s: invalid id %q", where, s.ID))
+		case c.FindSource(s.ID) != i:
+			errs = append(errs, fmt.Errorf("%s: duplicate id %q", where, s.ID))
+		case s.From == "":
+			errs = append(errs, fmt.Errorf("%s: from is missing", where))
 		}
 	}
 	return errors.Join(errs...)

@@ -11,7 +11,53 @@ import (
 )
 
 // legend cell: key and label.
-type cell struct{ key, label string }
+type cell struct {
+	key, label string
+	bar        string // shown instead, highlighted, with a space on both sides
+	dimmed     bool   // the key has nothing to do now
+	width      int    // least width, so that no state of the cell moves the others
+}
+
+func (c cell) text() string {
+	if c.bar != "" {
+		return c.bar
+	}
+	return "[" + c.key + "] " + c.label
+}
+
+// reserved is the width of the cell without the space around a bar.
+func (c cell) reserved() int { return max(c.width, ansi.StringWidth(c.text())) }
+
+func (c cell) render() string {
+	switch {
+	case c.bar != "":
+		return barS.Render(" " + c.bar + " ")
+	case c.dimmed:
+		return dim.Render(c.text())
+	}
+	return dim.Render("[") + yellow.Render(c.key) + dim.Render("]") + " " + c.label
+}
+
+// reloginCell is the cell of the key that logs in to all expired clusters: how many it
+// would log in to, or how many of these logins still run.
+func (m Model) reloginCell(key string) cell {
+	count := func(n int) string { return fmt.Sprintf("[%s] Re-login %d expired", key, n) }
+	c := cell{key: key, label: "Re-login expired", width: ansi.StringWidth(count(max(len(m.rows), 10)))}
+	running := 0
+	for _, b := range m.busy {
+		if b == busyLogin {
+			running++
+		}
+	}
+	if n := len(m.expired()); running > 0 {
+		c.bar = fmt.Sprintf("%s Logging in %d…", m.spinner(), running)
+	} else if n > 0 {
+		c.bar = count(n)
+	} else {
+		c.dimmed = true
+	}
+	return c
+}
 
 func keyLabel(k string) string {
 	switch k {
@@ -50,7 +96,7 @@ func leaveCell(keys []string, label string) (cell, bool) {
 	if main != "esc" && slices.Contains(keys, "esc") {
 		label += " (Esc)"
 	}
-	return cell{keyLabel(main), label}, true
+	return cell{key: keyLabel(main), label: label}, true
 }
 
 // newLabel is the legend label of the New key; it counts the kubeconfig files that are
@@ -67,10 +113,14 @@ func (m Model) legend() []cell {
 	var cells []cell
 	add := func(keys keymap.Map, action, label string) {
 		if k := keys.First(action); k != "" {
-			cells = append(cells, cell{keyLabel(k), label})
+			cells = append(cells, cell{key: keyLabel(k), label: label})
 		}
 	}
-	canLogin := m.ops != nil && m.ops.Login != nil
+	relogin := func(keys keymap.Map) {
+		if k := keys.First(keymap.Relogin); k != "" && m.ops != nil && m.ops.Login != nil {
+			cells = append(cells, m.reloginCell(keyLabel(k)))
+		}
+	}
 	if m.screen == screenManage {
 		k := m.mkeys
 		add(k, keymap.Test, "Test / login")
@@ -80,12 +130,11 @@ func (m Model) legend() []cell {
 		add(k, keymap.Rename, "Rename")
 		add(k, keymap.Edit, "Edit raw")
 		add(k, keymap.Delete, "Delete")
+		add(k, keymap.Clone, "Clone")
 		add(k, keymap.New, m.newLabel())
 		add(k, keymap.MoveUp, "Move up")
 		add(k, keymap.MoveDown, "Move down")
-		if canLogin {
-			add(k, keymap.Relogin, "Re-login expired")
-		}
+		relogin(k)
 		add(k, keymap.Search, "Search")
 		label := "Back"
 		if m.manageOnly {
@@ -98,16 +147,14 @@ func (m Model) legend() []cell {
 	}
 	k := m.keys
 	if k.First(keymap.Jump(1)) == "1" && k.First(keymap.Jump(9)) == "9" {
-		cells = append(cells, cell{"1-9", "Switch to number"})
+		cells = append(cells, cell{key: "1-9", label: "Switch to number"})
 	}
 	add(k, keymap.Switch, "Switch")
 	add(k, keymap.None, "None (no cluster)")
 	if m.mgr != nil {
 		add(k, keymap.Manage, "Manage / create")
 	}
-	if canLogin {
-		add(k, keymap.Relogin, "Re-login expired")
-	}
+	relogin(k)
 	add(k, keymap.Search, "Search")
 	if c, ok := leaveCell(k.Keys(keymap.Quit), "Quit"); ok {
 		cells = append(cells, c)
@@ -118,17 +165,17 @@ func (m Model) legend() []cell {
 // legendLines lays the cells out in as few lines as fit width (0 = one line), spread
 // evenly over the lines, with aligned columns.
 func legendLines(cells []cell, width int) []string {
-	cellText := func(c cell) string { return "[" + c.key + "] " + c.label }
-	render := func(c cell, w int) string {
-		return dim.Render("[") + yellow.Render(c.key) + dim.Render("]") + " " + pad(c.label, w-ansi.StringWidth(c.key)-3)
-	}
 	if len(cells) == 0 {
 		return nil
 	}
 	widths := func(cols int) []int {
 		w := make([]int, cols)
 		for i, c := range cells {
-			w[i%cols] = max(w[i%cols], ansi.StringWidth(cellText(c)))
+			n := c.reserved()
+			if c.width > 0 && i%cols == cols-1 {
+				n++ // the space after a bar, which is between two columns otherwise
+			}
+			w[i%cols] = max(w[i%cols], n)
 		}
 		return w
 	}
@@ -147,14 +194,17 @@ func legendLines(cells []cell, width int) []string {
 	var out []string
 	for start := 0; start < len(cells); start += cols {
 		var b strings.Builder
-		b.WriteString("  ")
+		at, col := 0, 2 // the end of the line so far, where the cell starts
 		for j, c := range cells[start:min(start+cols, len(cells))] {
-			if j > 0 {
-				b.WriteString("   ")
+			from := col
+			if c.bar != "" {
+				from-- // so that its text stays in the column
 			}
-			b.WriteString(render(c, w[j]))
+			text := c.render()
+			b.WriteString(strings.Repeat(" ", from-at) + text)
+			at, col = from+ansi.StringWidth(text), col+w[j]+3
 		}
-		out = append(out, strings.TrimRight(b.String(), " "))
+		out = append(out, b.String())
 	}
 	return out
 }

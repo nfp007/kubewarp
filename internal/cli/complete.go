@@ -2,6 +2,7 @@ package cli
 
 import (
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/nfp007/kubewarp/internal/clean"
@@ -9,9 +10,19 @@ import (
 )
 
 // complete prints the candidates of the kw function's first or second argument, one per
-// line: "word\tdescription" (fish, bash) or "word:description" (zsh).
+// line: "word\tdescription" (fish, bash) or "word:description" (zsh). The arguments of
+// kw sync are completed with "sync" and the words after it.
 func complete(env Env, args []string) error {
 	pos, zsh := "1", false
+	var after []string
+	isSync := len(args) > 0 && args[0] == "sync"
+	if isSync {
+		args, after = nil, args[1:]
+		if n := len(after); n > 0 && after[n-1] == "--zsh" {
+			zsh, after = true, after[:n-1]
+		}
+		after = slices.DeleteFunc(after, func(w string) bool { return w == "" })
+	}
 	for _, a := range args {
 		if a == "--zsh" {
 			zsh = true
@@ -24,14 +35,20 @@ func complete(env Env, args []string) error {
 		return err
 	}
 	var lines [][2]string
+	if isSync {
+		lines = syncWords(p, cfg, after)
+	}
 	for _, cl := range cfg.Clusters {
+		if isSync {
+			break
+		}
 		desc := cl.Type
 		if info, err := kubeconfig.Read(p.KubeConfig(cl.Name)); err == nil && info.Server != "" {
 			desc = info.Server
 		}
 		lines = append(lines, [2]string{cl.Name, desc})
 	}
-	if pos == "1" {
+	if pos == "1" && !isSync {
 		lines = append(lines, [2]string{"none", "select no cluster"})
 		lines = append(lines, ksSubcommandHelp...)
 	}
@@ -41,7 +58,7 @@ func complete(env Env, args []string) error {
 	}
 	var b strings.Builder
 	for _, l := range lines {
-		b.WriteString(l[0] + sep + clean.Line(l[1]) + "\n") // the server is free text
+		b.WriteString(clean.Line(l[0]) + sep + clean.Line(l[1]) + "\n") // the server is free text
 	}
 	_, err = io.WriteString(env.Stdout, b.String())
 	return err
@@ -49,13 +66,18 @@ func complete(env Env, args []string) error {
 
 var ksSubcommandHelp = [][2]string{
 	{"login", "check the selected cluster, log in if needed"},
-	{"check", "check all clusters now"},
-	{"list", "clusters with cached status"},
-	{"import", "add new kubeconfig files or a shared cluster list"},
+	{"list", "check all clusters now and list them"},
+	{"ls", "short for list"},
+	{"import", "add kubeconfigs, the clusters of a large one, or a shared list"},
+	{"export", "write a cluster list for your team, without credentials"},
+	{"sync", "apply the changes of shared lists; add, remove, list, ..."},
+	{"clone", "copy a cluster as one of your own"},
 	{"doctor", "check the setup"},
 	{"setup", "set up your shell"},
-	{"manage", "add, rename, recolour, reorder, delete clusters"},
+	{"manage", "add, clone, rename, recolour, reorder, delete clusters"},
 	{"new", "create a cluster"},
 	{"update", "update kubewarp"},
 	{"uninstall", "remove kubewarp"},
+	{"version", "show the version"},
+	{"help", "show all commands"},
 }
