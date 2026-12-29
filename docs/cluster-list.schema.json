@@ -1,0 +1,380 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/nfp007/kubewarp/main/docs/cluster-list.schema.json",
+  "title": "kubewarp cluster list, version 2",
+  "description": "A team's Kubernetes and OpenShift clusters. Never holds credentials or commands: kubewarp refuses a list with private keys, tokens, passwords, client secrets or commands in it.",
+  "type": "object",
+  "required": [
+    "version",
+    "id",
+    "clusters"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "description": "Version of the format.",
+      "const": 2
+    },
+    "id": {
+      "description": "Identifies the list, also after it moved to another address. kw export creates it. Never change it.",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "maxLength": 80
+    },
+    "name": {
+      "description": "Name of the list as people see it. Anything after 100 characters is cut off.",
+      "type": "string"
+    },
+    "requires": {
+      "description": "Features a reader must know to use the list correctly. There are none yet, so leave it out.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 0
+    },
+    "clusters": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2000,
+      "items": {
+        "$ref": "#/definitions/cluster"
+      }
+    }
+  },
+  "definitions": {
+    "cluster": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Identifies the cluster, also when its name changes. kw export creates it. Never change it, and never use it for another cluster.",
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "maxLength": 80
+        },
+        "name": {
+          "description": "Name in the menu, and of the file ~/.kube/config.<name>. Must be unique in the list; capitals make no difference. Names of kubewarp commands, such as list, are not allowed.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._][A-Za-z0-9._-]*$",
+          "maxLength": 100,
+          "not": {
+            "pattern": "^(\\.{1,2}|(.*\\.)?[Ll][Oo][Cc][Kk])$"
+          }
+        },
+        "type": {
+          "description": "Guessed from the server if missing.",
+          "type": "string",
+          "enum": [
+            "openshift",
+            "kubernetes"
+          ]
+        },
+        "server": {
+          "description": "Address of the API server: https, without a login, query or fragment.",
+          "type": "string",
+          "pattern": "^https://[^\\s@?#/]+(/[^\\s@?#]*)?$",
+          "examples": [
+            "https://api.prod.example.com:6443"
+          ]
+        },
+        "color": {
+          "description": "Suggested colour; users can choose their own.",
+          "type": "string",
+          "enum": [
+            "red",
+            "green",
+            "yellow",
+            "blue",
+            "magenta",
+            "cyan",
+            "orange",
+            "white",
+            "black"
+          ]
+        },
+        "description": {
+          "description": "Shown to the user. Anything after 200 characters is cut off.",
+          "type": "string"
+        },
+        "labels": {
+          "description": "Your own key and value pairs, such as env: prod.",
+          "type": "object",
+          "maxProperties": 32,
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,62}$"
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ],
+            "pattern": "^[A-Za-z0-9 ._/:@+-]{0,63}$"
+          }
+        },
+        "ca": {
+          "description": "CA certificates of the API server (PEM). Only certificates, no keys. Not together with insecure: true.",
+          "type": "string",
+          "maxLength": 65536
+        },
+        "insecure": {
+          "description": "true: no certificate checks for this cluster.",
+          "type": "boolean",
+          "default": false
+        },
+        "state": {
+          "description": "retired: the cluster was removed on purpose. It then needs only its id.",
+          "type": "string",
+          "enum": [
+            "active",
+            "retired"
+          ],
+          "default": "active"
+        },
+        "login": {
+          "$ref": "#/definitions/login"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "retired"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "else": {
+            "required": [
+              "name",
+              "server"
+            ]
+          }
+        },
+        {
+          "not": {
+            "properties": {
+              "insecure": {
+                "const": true
+              }
+            },
+            "required": [
+              "ca",
+              "insecure"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "openshift"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "login"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "login": {
+      "description": "How users log in to a Kubernetes cluster (experimental). Not for OpenShift, which logs in through the browser.",
+      "type": "object",
+      "required": [
+        "method"
+      ],
+      "properties": {
+        "method": {
+          "description": "The provider. Decides which other fields are allowed.",
+          "type": "string",
+          "enum": [
+            "oidc",
+            "eks",
+            "gke",
+            "aks"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "oidc"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "description": "OIDC, through the kubectl plugin oidc-login. Needs a public client: a client secret is refused.",
+            "properties": {
+              "method": true,
+              "issuer": {
+                "description": "Address of the identity provider.",
+                "type": "string",
+                "pattern": "^https://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-z0-9._~%:@+=/-]{0,255})?$",
+                "examples": [
+                  "https://login.example.com"
+                ]
+              },
+              "clientID": {
+                "description": "ID of the public client.",
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_][A-Za-z0-9._/:@+~-]{0,254}$"
+              },
+              "scopes": {
+                "description": "More scopes to ask for.",
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_][A-Za-z0-9._/:@+~-]{0,254}$"
+                }
+              }
+            },
+            "required": [
+              "method",
+              "issuer",
+              "clientID"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "eks"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "description": "Amazon EKS, through aws.",
+            "properties": {
+              "method": true,
+              "cluster": {
+                "description": "Name of the EKS cluster.",
+                "type": "string",
+                "pattern": "^[0-9A-Za-z][A-Za-z0-9_-]{0,99}$"
+              },
+              "region": {
+                "description": "AWS region. Default: that of the user's profile.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{1,30}$"
+              },
+              "profile": {
+                "description": "Profile in each user's own ~/.aws/config.",
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.@/+=,-]{0,127}$"
+              }
+            },
+            "required": [
+              "method",
+              "cluster"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "gke"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "description": "Google GKE, through gke-gcloud-auth-plugin. The fields are only for people who read the list.",
+            "properties": {
+              "method": true,
+              "project": {
+                "description": "Google Cloud project.",
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9.:-]{0,99}$"
+              },
+              "location": {
+                "description": "Region or zone.",
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9.:-]{0,99}$"
+              },
+              "cluster": {
+                "description": "Name of the GKE cluster.",
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9.:-]{0,99}$"
+              }
+            },
+            "required": [
+              "method"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "aks"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "description": "Azure AKS, through kubelogin.",
+            "properties": {
+              "method": true,
+              "serverID": {
+                "description": "The same for all AKS clusters, so it can be left out.",
+                "type": "string",
+                "const": "6dae42f8-4368-4678-94ff-3960e28e3630"
+              },
+              "tenantID": {
+                "description": "Entra tenant: its ID or domain. Required with clientID.",
+                "type": "string",
+                "pattern": "^([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|([A-Za-z0-9][A-Za-z0-9-]{0,62}\\.){1,8}[A-Za-z]{2,63})$"
+              },
+              "clientID": {
+                "description": "Log in in the browser with this client, not with az.",
+                "type": "string",
+                "pattern": "^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$"
+              }
+            },
+            "required": [
+              "method"
+            ],
+            "additionalProperties": false,
+            "dependencies": {
+              "clientID": [
+                "tenantID"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

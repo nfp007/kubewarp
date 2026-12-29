@@ -1,0 +1,34 @@
+<svg width="735" height="339" viewBox="0 0 735 339" xmlns="http://www.w3.org/2000/svg">
+<rect width="735" height="339" rx="8" fill="#1e1e2e"/>
+<circle cx="13.5" cy="12" r="5.5" fill="#ff5a54"/><circle cx="32.5" cy="12" r="5.5" fill="#e6bf29"/><circle cx="51.5" cy="12" r="5.5" fill="#52c12b"/>
+<g font-family="DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="11.21" fill="#c4c4c4">
+<text x="20.00" y="41.97" textLength="6.75" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6">$</text>
+<text x="26.75" y="41.97" textLength="101.21" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> kubewarp setup</text>
+<text x="20.00" y="55.08" textLength="6.75" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6">…</text>
+<text x="20.00" y="68.19" textLength="80.97" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[3/6] Prompt</text>
+<text x="20.00" y="81.31" textLength="377.86" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  check   your prompt does not show the selected cluster</text>
+<text x="20.00" y="94.42" textLength="215.92" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  action  choose how to show it:</text>
+<text x="20.00" y="107.54" textLength="87.72" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          1) </text>
+<text x="107.72" y="107.54" textLength="40.49" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#0087ff" font-weight="bold">⎈ prod</text>
+<text x="20.00" y="120.65" textLength="87.72" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          2) </text>
+<rect x="107.72" y="110.68" width="54.28" height="13.41" fill="#0087ff"/>
+<text x="107.72" y="120.65" textLength="53.98" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#ffffff" font-weight="bold"> ⎈ prod </text>
+<path d="M161.70 110.68L168.45 117.24L161.70 123.80Z" fill="#0087ff"/>
+<text x="168.45" y="120.65" textLength="425.10" lengthAdjust="spacingAndGlyphs" xml:space="preserve">   (if it ends in a box or &#34;?&#34;, your font has no arrow: take 1)</text>
+<text x="20.00" y="133.77" textLength="182.18" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          3) do not show it</text>
+<text x="20.00" y="146.88" textLength="155.19" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          Choice [1]: 2</text>
+<text x="20.00" y="159.99" textLength="6.75" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6">…</text>
+<text x="20.00" y="173.11" textLength="94.47" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[5/6] Clusters</text>
+<text x="20.00" y="186.22" textLength="526.31" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  check   your cluster list is empty; 2 new kubeconfigs in ~/.kube: dev, stage</text>
+<text x="20.00" y="199.34" textLength="283.40" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          4 new clusters in ~/.kube/config</text>
+<text x="20.00" y="212.45" textLength="317.14" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  action  choose where your clusters come from:</text>
+<text x="20.00" y="225.56" textLength="512.82" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          1) add 2 found kubeconfigs to the list (the files are not changed)</text>
+<text x="20.00" y="238.68" textLength="695.00" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          2) pick clusters from ~/.kube/config (4 new; each gets its own file, this one is not changed)</text>
+<text x="20.00" y="251.79" textLength="519.56" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          3) load a kubeconfig or a cluster list from a file or https address</text>
+<text x="20.00" y="264.91" textLength="661.26" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          4) follow a team list: kubewarp keeps its clusters up to date (folder, https, Git or S3)</text>
+<text x="20.00" y="278.02" textLength="249.66" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          5) skip; add clusters later</text>
+<text x="20.00" y="291.13" textLength="155.19" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          Choice [1]: 1</text>
+<text x="20.00" y="304.25" textLength="418.35" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          ✓ 2 clusters added to ~/.config/kubewarp/config.yaml</text>
+<text x="20.00" y="317.36" textLength="6.75" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6">…</text>
+</g>
+</svg>
