@@ -1,0 +1,8 @@
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+
+# local-only git hook config (e.g. checks that must not be published)
+lefthook-local.yml

@@ -1,0 +1,92 @@
+# Toolchain and tasks. `mise install` gives every developer and CI the same versions.
+
+[tools]
+go = "1.27.5"
+golangci-lint = "2.15.0"
+gofumpt = "0.12.0"
+goreleaser = "2.20.3"
+shellcheck = "0.11.0"
+shfmt = "3.14.1"
+lefthook = "2.2.3"
+syft = "1.57.2"
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.10.0"
+"aqua:charmbracelet/freeze" = "0.2.2"
+
+[env]
+CGO_ENABLED = "0"
+
+[tasks.build]
+description = "Build bin/kubewarp"
+run = "go build -trimpath -ldflags '-s -w -X github.com/nfp007/kubewarp/internal/version.Version=dev' -o bin/kubewarp ./cmd/kubewarp"
+
+[tasks.test]
+description = "Run unit tests"
+run = "go test ./..."
+
+[tasks.test-race]
+description = "Run unit tests with the race detector (needs a C compiler)"
+run = "CGO_ENABLED=1 go test -race ./..."
+
+[tasks.e2e]
+description = "Test kw sync against nginx in a container (needs Docker, about a minute)"
+run = '''
+KUBEWARP_E2E_NAME="kubewarp-e2e-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+export KUBEWARP_E2E_NAME
+trap 'docker rm --force --volumes "$KUBEWARP_E2E_NAME" >/dev/null 2>&1 || true' EXIT
+trap 'exit 130' INT TERM HUP
+go test -tags e2e -count=1 -timeout 15m -v ./e2e
+'''
+
+[tasks.lint]
+description = "Lint Go code and shell scripts"
+run = [
+  "go mod tidy -diff",
+  "golangci-lint run --build-tags e2e",
+  "shellcheck scripts/*.sh",
+  "shfmt -d -i 2 -ci scripts",
+]
+
+[tasks.fmt]
+description = "Format Go code and shell scripts"
+run = ["gofumpt -w .", "shfmt -w -i 2 -ci scripts"]
+
+[tasks.vuln]
+description = "Scan dependencies for known vulnerabilities"
+run = "govulncheck ./..."
+
+[tasks.snapshot]
+description = "Local release build into dist/ (no publish)"
+run = "goreleaser release --snapshot --clean --skip=sign"
+
+[tasks.release-test]
+description = "Local release build signed with a throwaway key; checks the signature (needs openssl)"
+run = '''
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+openssl ecparam -name prime256v1 -genkey -noout -out "$d/key"
+openssl pkey -in "$d/key" -pubout -out "$d/pub"
+KUBEWARP_SIGNING_KEY_FILE="$d/key" goreleaser release --snapshot --clean
+openssl dgst -sha256 -verify "$d/pub" -signature dist/checksums.txt.sig dist/checksums.txt
+'''
+
+[tasks.install-dev]
+description = "Install the dev build into ~/.local/bin"
+depends = ["build"]
+run = "install -m 0755 bin/kubewarp ~/.local/bin/kubewarp"
+
+[tasks.licenses]
+description = "Write THIRD_PARTY_LICENSES and docs/licenses.md from the modules in use"
+run = "go run ./scripts/licenses"
+
+[tasks.screenshot]
+description = "Render all pictures in docs/images/*.svg from made-up clusters (no config, no cluster)"
+run = '''
+d=$(mktemp -d)
+go run ./scripts/screenshot > "$d/menu.ansi"
+mkdir -p docs/images
+freeze "$d/menu.ansi" --language ansi --window --padding 20,30 --border.radius 8 \
+  --background '#1e1e2e' --font.family "DejaVu Sans Mono, Menlo, Consolas, monospace" \
+  -o docs/images/menu.svg < /dev/null
+go run ./scripts/docimages docs/images
+rm -rf "$d"
+'''

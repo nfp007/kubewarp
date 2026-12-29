@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    # Not run if a push or pull request changes only these; secrets.yml always runs. The schema
+    # in docs/ is not one of them: a test compares it with the code.
+    paths-ignore:
+      - "**.md"
+      - "docs/images/**"
+      - LICENSE
+  pull_request:
+    paths-ignore: # the same
+      - "**.md"
+      - "docs/images/**"
+      - LICENSE
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+      # The shell integration tests run fish, zsh and bash and skip a missing shell.
+      - name: Install fish and zsh
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y fish zsh
+      - name: Install fish
+        if: matrix.os == 'macos-latest'
+        run: brew install fish
+      - run: mise run lint
+      - run: mise run test-race
+        if: matrix.os == 'ubuntu-latest'
+      - run: mise run test
+        if: matrix.os == 'macos-latest'
+      - run: mise run build
+      # The release workflow runs only on tags, which cannot be moved: find errors here.
+      - name: The release key must be in place
+        run: openssl pkey -pubin -noout -in internal/selfupdate/release.pub
+        if: matrix.os == 'ubuntu-latest'
+      - run: mise run release-test
+        if: matrix.os == 'ubuntu-latest'
+      - run: mise run vuln
+        if: matrix.os == 'ubuntu-latest'

@@ -1,0 +1,66 @@
+version: 2
+
+project_name: kubewarp
+
+builds:
+  - id: kubewarp
+    main: ./cmd/kubewarp
+    binary: kubewarp
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X github.com/nfp007/kubewarp/internal/version.Version={{ .Version }}
+      - -X github.com/nfp007/kubewarp/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/nfp007/kubewarp/internal/version.Date={{ .Date }}
+
+archives:
+  - id: kubewarp
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - THIRD_PARTY_LICENSES
+      - CHANGELOG.md
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+sboms:
+  - artifacts: archive
+
+# checksums.txt names every archive, so its signature covers them all. install.sh and
+# kubewarp update check it with internal/selfupdate/release.pub.
+signs:
+  - artifacts: checksum
+    cmd: openssl
+    args: [dgst, -sha256, -sign, "{{ .Env.KUBEWARP_SIGNING_KEY_FILE }}", -out, "${signature}", "${artifact}"]
+    signature: "${artifact}.sig"
+
+changelog:
+  sort: asc
+  use: github
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\(.+\))??!?:.+$'
+      order: 0
+    - title: Fixes
+      regexp: '^.*?fix(\(.+\))??!?:.+$'
+      order: 1
+    - title: Other
+      order: 999
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+release:
+  prerelease: auto # v1.2.3-rc1 is never offered as the latest release
+  github:
+    owner: nfp007
+    name: kubewarp
