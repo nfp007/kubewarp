@@ -1,10 +1,20 @@
 name: ci
 
 on:
-  workflow_dispatch: # scans the whole history for secrets; pushes scan only new commits
+  workflow_dispatch:
   push:
     branches: [main]
+    # Not run if a push or pull request changes only these; secrets.yml always runs. The schema
+    # in docs/ is not one of them: a test compares it with the code.
+    paths-ignore:
+      - "**.md"
+      - "docs/images/**"
+      - LICENSE
   pull_request:
+    paths-ignore: # the same
+      - "**.md"
+      - "docs/images/**"
+      - LICENSE
 
 permissions:
   contents: read
@@ -18,8 +28,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # the secret scan needs the history
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
       # The shell integration tests run fish, zsh and bash and skip a missing shell.
       - name: Install fish and zsh
@@ -42,8 +50,3 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
       - run: mise run vuln
         if: matrix.os == 'ubuntu-latest'
-      - name: Scan for secrets
-        if: matrix.os == 'ubuntu-latest'
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
