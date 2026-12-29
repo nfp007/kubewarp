@@ -57,8 +57,8 @@ whichever you use; setup prints the right one at the end.
 Once kubewarp is installed, two commands give everyone the same clusters:
 
 ```sh
-kw export clusters.yaml                                # you: write the list, then push it to Git
-kw sync add git@git.example.com:team/clusters.git      # everyone else: once
+kw export clusters.yaml                                # create the list, then push it to Git
+kw sync add git@git.example.com:team/clusters.git      # each team member: once
 ```
 
 Your own clusters are never touched, and names and colours you chose stay.
@@ -265,8 +265,8 @@ kw import ~/.kube/config
 
 ## Share clusters with your team
 
-One person keeps a list of the clusters. Everyone else runs one command, once, and has the same
-clusters from then on.
+The cluster list is managed in one place, such as a Git repository, by everyone who may write there.
+Each team member runs one command, once, and has the same clusters from then on.
 
 **1. Write the list** from your own clusters:
 
