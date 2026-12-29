@@ -9,7 +9,7 @@ colour, you see at a glance where you are still logged in, and an expired OpenSh
 is renewed through the browser when you switch to it. Working in a team? Share one list of
 clusters, and kubewarp keeps everyone's menu up to date.
 
-![kubewarp menu with six example clusters in different states](docs/images/menu.svg)
+![kubewarp menu with eight example clusters in different states; the key to log in again to the three expired ones is highlighted](docs/images/menu.svg)
 
 - **One menu for all clusters:** press a number or Enter and your terminal uses that cluster.
 - **Login status up front:** no more finding out from a failed command that a token expired.
@@ -129,6 +129,10 @@ kw none       # done: no cluster selected
 
 The menu opens at once with the last known status. A turning icon (`⠹`) before the
 status means that a check or login is running; the row updates by itself.
+
+When sessions have expired, `[r] Re-login 3 expired` lights up in orange: one key logs in to all of
+them. It then counts the logins that still run (`Logging in 3…`), and is dimmed when there is nothing to do.
+A search does not limit it.
 
 ## Commands
 

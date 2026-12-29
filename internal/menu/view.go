@@ -45,6 +45,7 @@ var (
 	dim      = lipgloss.NewStyle().Faint(true)
 	yellow   = lipgloss.NewStyle().Foreground(lipgloss.Color("226")).Bold(true)
 	warn     = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
+	barS     = lipgloss.NewStyle().Foreground(lipgloss.Color("16")).Background(lipgloss.Color("214")).Bold(true)
 	errS     = lipgloss.NewStyle().Foreground(lipgloss.Color("196")).Bold(true)
 	okS      = lipgloss.NewStyle().Foreground(lipgloss.Color("46"))
 	border   = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))

@@ -137,7 +137,7 @@ func TestLiveChecksAndRelogin(t *testing.T) {
 	if m.busy["stage"] != busyCheck || m.busy["dev"] != "" || m.busy["prod"] != "" {
 		t.Fatalf("busy = %v", m.busy)
 	}
-	if out := ansi.Strip(m.Render()); !strings.Contains(out, "⠋ expired") || !strings.Contains(out, "[r] Re-login expired") {
+	if out := ansi.Strip(m.Render()); !strings.Contains(out, "⠋ expired") || !strings.Contains(out, "[r] Re-login 1 expired") {
 		t.Errorf("render:\n%s", out)
 	}
 

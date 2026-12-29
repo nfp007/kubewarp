@@ -18,6 +18,8 @@ func main() {
 		{Name: "dev", Color: "green", Type: "openshift", Server: "https://api.dev.example.com:6443", State: "valid", Detail: "alice"},
 		{Name: "stage", Color: "yellow", Type: "openshift", Server: "https://api.stage.example.com:6443", State: "expired", Detail: "token expired"},
 		{Name: "prod", Color: "red", Type: "openshift", Server: "https://api.prod.example.com:6443", State: "valid", Detail: "alice"},
+		{Name: "test", Color: "orange", Type: "openshift", Server: "https://api.test.example.com:6443", State: "expired", Detail: "token expired"},
+		{Name: "shop", Color: "white", Type: "kubernetes", Login: "eks", CanLogin: true, Server: "https://shop.example.com", State: "expired", Detail: "token expired"},
 		{Name: "lab", Color: "blue", Type: "openshift", Server: "https://api.lab.example.com:6443", State: "untrusted", Detail: "x509: certificate signed by unknown authority"},
 		{Name: "kind", Color: "cyan", Type: "kubernetes", Server: "https://127.0.0.1:6443", State: "reachable"},
 		{Name: "edge", Color: "magenta", Type: "kubernetes", Server: "https://edge.example.org:6443", State: "unreachable", Detail: "dial tcp: i/o timeout"},
