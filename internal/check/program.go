@@ -3,11 +3,13 @@
 package check
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
+	"github.com/nfp007/kubewarp/internal/profile"
 	"github.com/nfp007/kubewarp/internal/tools"
 )
 
@@ -23,9 +25,6 @@ var safeEnv = []string{
 	"AAD_LOGIN_METHOD", "AAD_SERVICE_PRINCIPAL_CLIENT_ID", "AZURE_CLIENT_ID", "AZURE_TENANT_ID",
 }
 
-// runFlags make a known program run another one or load code.
-var runFlags = []string{"--browser-command", "--azure-config-dir"}
-
 // NeedsConsent reports whether the kubeconfig names a program that the clients would run
 // and that kubewarp neither knows nor was allowed to run. Such a kubeconfig may come from
 // someone else, and adding it to the list must not be enough to run what it names.
@@ -34,7 +33,7 @@ func (c *Checker) NeedsConsent(cl config.Cluster, info kubeconfig.Info) bool {
 }
 
 func (c *Checker) knownProgram(info kubeconfig.Info) bool {
-	if _, ok := MethodOf(info); !ok {
+	if !profile.UsualLogin(filepath.Base(info.Exec), info.ExecArgs) {
 		return false
 	}
 	if i := strings.LastIndexByte(info.Exec, '/'); i >= 0 {
@@ -48,5 +47,5 @@ func (c *Checker) knownProgram(info kubeconfig.Info) bool {
 			return false
 		}
 	}
-	return !slices.ContainsFunc(runFlags, func(f string) bool { return hasFlag(info.ExecArgs, f) })
+	return true
 }

@@ -323,7 +323,7 @@ func (t toolCheck) String() string {
 	case len(t.Clusters) > 0:
 		return fmt.Sprintf("✗ %-8s not found; login program of %s", t.Name, strings.Join(t.Clusters, ", "))
 	case t.Need > 0:
-		return fmt.Sprintf("✗ %-8s not found; needed for %d %s cluster(s)", t.Name, t.Need, t.For)
+		return fmt.Sprintf("✗ %-8s not found; needed for %s", t.Name, plural(t.Need, t.For+" cluster"))
 	}
 	return fmt.Sprintf("- %-8s not found; only needed for %s clusters", t.Name, t.For)
 }
@@ -401,6 +401,9 @@ func toolsStep(env Env, st *steps, p paths.Paths) {
 // will look, so a font without Powerline symbols is visible before choosing.
 func promptStep(env Env, a *asker, st *steps, targets []setup.Target, f *setupFlags) {
 	st.next("Prompt")
+	if f.promptRightSet && f.opts.PromptRight && slices.ContainsFunc(targets, func(t setup.Target) bool { return t.Shell == "bash" }) {
+		st.check("- --prompt-right is not available in bash (only in fish and zsh)")
+	}
 	fresh := true
 	// The first shell that has a prompt chosen (a Powerlevel10k zsh has none).
 	for _, t := range targets {
@@ -588,7 +591,7 @@ func startupStep(env Env, a *asker, st *steps, targets []setup.Target, f setupFl
 		switch {
 		case f.dryRun:
 			st.action("would write to %s:", file)
-			fmt.Fprint(st.w, setupPreview(t, opts, false))
+			fmt.Fprint(st.w, setup.Preview(t, opts, false))
 			continue
 		case !a.yes && !env.Interactive:
 			st.action("none: no terminal to ask")

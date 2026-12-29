@@ -21,13 +21,14 @@ script. Two things follow:
 - **Checks use the client** (`oc whoami`, `kubectl get --raw /version`), so every login
   method works without code of its own.
 - **Except where the client would run something it should not:** a program that logs in by
-  itself, or one the user has not allowed. Then kubewarp asks the API server for `/version`
+  itself (whatever the type), or one the user has not allowed. Then kubewarp asks the API server for `/version`
   over TLS itself, without credentials. That shows `reachable`, `untrusted` or
   `unreachable`, never whether the login is valid.
 - **Unknown programs need a yes, once per cluster.** `program:` in `config.yaml` holds a
   hash of the command, its arguments and its environment; a change asks again. A known
-  name counts as known only if it is the installed program, is used in the usual way and
-  gets no settings that make it run something else.
+  name counts as known only if it is the installed program, gets no settings that make it
+  run something else, and has only the command and options listed in `profile.UsualLogin`.
+  An option that is not listed leads to the question. An Azure token must be for AKS.
 - **Unused clusters of a list** are checked without their login program until the user chooses them
   ([ADR 0005](0005-team-sync.md)).
 - **Team lists** ([ADR 0005](0005-team-sync.md)) can only choose one of the known programs and fill in
@@ -39,4 +40,6 @@ script. Two things follow:
 - Clusters that use `tsh` or a script ask once on the first switch and cannot be used from
   scripts before that.
 - `oc` and `kubectl` that the user runs directly are not covered.
+- A known program used in the usual way sends its token to the server in the kubeconfig,
+  whoever wrote it. kubewarp cannot tell whether that server is the right one.
 - The cloud logins are tested with stand-ins only and are marked experimental.

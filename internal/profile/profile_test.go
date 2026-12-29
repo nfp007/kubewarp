@@ -66,6 +66,7 @@ func TestParseRejects(t *testing.T) {
 		"credentials":    {"version: 1\nclusters: [{name: a, server: \"https://u:p@a\"}]\n", "invalid server"},
 		"escape in URL":  {"version: 1\nclusters: [{name: a, server: \"https://a\\e[2J\"}]\n", "invalid server"},
 		"escape in key":  {"version: 1\n\"x\\e[2J\": 1\n", "cluster list"},
+		"two documents":  {good + "---\n" + good, "more than one YAML document"},
 		"unicode server": {"version: 1\nclusters: [{name: a, server: \"https://\\u202Ea\"}]\n", "invalid server"},
 	} {
 		_, err := Parse([]byte(tc.data))

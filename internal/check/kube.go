@@ -29,12 +29,14 @@ import (
 // open a browser: whether the login is valid shows only when the user switches to it.
 const LoginNotChecked = "login is checked when you switch to it"
 
-// method returns the login method of a Kubernetes cluster.
+// method returns the login method of a cluster. For OpenShift, whose login is oc login, only
+// a program that logs in by itself counts: oc would call it, and it would open a browser.
 func method(cl config.Cluster, info kubeconfig.Info) (Method, bool) {
-	if cl.Type == config.TypeOpenShift {
+	m, ok := MethodOf(info)
+	if cl.Type == config.TypeOpenShift && !m.Self {
 		return Method{}, false
 	}
-	return MethodOf(info)
+	return m, ok
 }
 
 // findPrograms reports the first of programs that is not installed.
@@ -122,7 +124,7 @@ func okState(cl config.Cluster, info kubeconfig.Info, normal string) string {
 	return normal
 }
 
-// loginKube logs in to a Kubernetes cluster with the method m. e and out are the entry
+// loginKube logs in to a cluster with the method m. e and out are the entry
 // and the full output of the check before.
 func (c *Checker) loginKube(ctx context.Context, cl config.Cluster, info kubeconfig.Info, m Method, e status.Entry, out string, stdio IO) (Outcome, error) {
 	begin := time.Now()
@@ -130,8 +132,12 @@ func (c *Checker) loginKube(ctx context.Context, cl config.Cluster, info kubecon
 		return Outcome{Code: CodeAuth, Entry: e, Message: m.Provider + " login needs a terminal", NeedsTerminal: true}, nil
 	}
 	if m.Self {
-		// kubectl calls the program, which logs in if it has to.
-		bin, err := c.find(tools.Kubectl)
+		// The client calls the program, which logs in if it has to.
+		args := []string{"get", "--raw", "/version"}
+		if cl.Type == config.TypeOpenShift {
+			args = []string{"whoami"}
+		}
+		bin, err := c.find(Tool(cl.Type))
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -139,7 +145,7 @@ func (c *Checker) loginKube(ctx context.Context, cl config.Cluster, info kubecon
 			return Outcome{}, err
 		}
 		fmt.Fprintf(orDiscard(stdio.Stderr), "%s: checking the %s login; a browser may open\n", cl.Name, m.Provider)
-		text, err := c.attached(ctx, cl.Name, nil, stdio, true, bin, "get", "--raw", "/version")
+		text, err := c.attached(ctx, cl.Name, nil, stdio, true, bin, args...)
 		if ctx.Err() != nil {
 			return Outcome{Code: CodeAuth, Entry: e, Message: stopped(ctx, begin)}, nil
 		}
@@ -226,7 +232,7 @@ func orText(s, other string) string {
 func (c *Checker) attached(ctx context.Context, name string, env []string, stdio IO, quiet bool, bin string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // a login program found in PATH, see MethodOf
 	cmd.Env = append(c.env(name), env...)
-	if filepath.Base(bin) == tools.Kubectl {
+	if b := filepath.Base(bin); b == tools.Kubectl || b == tools.OC {
 		stopChildren(cmd, "")
 	} else {
 		stopChildren(cmd, "python") // gcloud and az are scripts around it

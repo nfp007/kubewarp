@@ -29,8 +29,9 @@ A way around one of these is a vulnerability:
 
 - `checksums.txt` of every release is signed (`checksums.txt.sig`, ECDSA P-256).
   `kubewarp update` checks it with the key built into the installed program and refuses
-  anything else.
-- The install script checks the same signature. The script comes from the same repository as
+  anything else. The one exception is a local directory that you name yourself in
+  `KUBEWARP_BASE_URL`, for your own builds: it needs no signature.
+- The install script checks the same signature, with the same exception. The script comes from the same repository as
   the release, so this protects against changed release files, not against someone who can
   change the repository itself.
 - `go install` and mise do not check this signature; Go uses its own checksum database.

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"github.com/nfp007/kubewarp/internal/check"
 	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/diagnose"
+	"github.com/nfp007/kubewarp/internal/manage"
 	"github.com/nfp007/kubewarp/internal/menu"
 	"github.com/nfp007/kubewarp/internal/paths"
 	"github.com/nfp007/kubewarp/internal/testutil"
@@ -51,7 +53,7 @@ func configNames(t *testing.T, f *fixture) string { return f.h.Read(t, ".config/
 
 func TestCreateCluster(t *testing.T) {
 	f := newFixture(t)
-	editor := f.h.Write(t, "bin/editor", "#!/bin/sh\nprintf 'apiVersion: v1\\nkind: Config\\n# filled in\\n' > \"$1\"\n")
+	editor := f.h.Write(t, "bin/editor", "#!/bin/sh\n/bin/cat > \"$1\" <<'E'\n"+testutil.KubeConfig("https://api.tpl.example.com:6443")+"\n# filled in\nE\n")
 	failing := f.h.Write(t, "bin/failing-editor", "#!/bin/sh\nexit 1\n")
 	for _, e := range []string{editor, failing} {
 		if err := os.Chmod(e, 0o755); err != nil {
@@ -99,8 +101,10 @@ func TestCreateCluster(t *testing.T) {
 	if err := mgr.Create(ctx, cp, nil, &out); err != nil {
 		t.Fatal(err)
 	}
-	if f.h.Read(t, ".kube/config.copy") != f.h.Read(t, ".kube/config.dev") {
-		t.Error("copy differs")
+	was, werr := kubeconfig.Current(p.KubeConfig("dev"))
+	got, gerr := kubeconfig.Current(p.KubeConfig("copy"))
+	if werr != nil || gerr != nil || got.Info.Server != was.Info.Server || got.Info.Context != was.Info.Context || !got.SameLogin(was) {
+		t.Errorf("copy differs: %+v %v, %+v %v", was.Info, werr, got.Info, gerr)
 	}
 
 	// Kubernetes, template filled in the editor.
@@ -535,5 +539,157 @@ func TestFailedCreateKeepsImported(t *testing.T) {
 	}
 	if _, err := os.Stat(p.KubeConfig("tmp")); err == nil {
 		t.Error("an unlisted file stayed")
+	}
+}
+
+// The files a kubeconfig names are looked for next to it: a copy in the kube dir must still
+// find them, as with an import. It holds one cluster, the current one.
+func TestCreateCopiesLikeImport(t *testing.T) {
+	f := newFixture(t)
+	p, mgr := manageEnv(t, f)
+	f.h.Write(t, "vendor/ca.crt", "ca")
+	src := f.h.Write(t, "vendor/kubeconfig", `apiVersion: v1
+kind: Config
+current-context: b
+clusters:
+- {name: a, cluster: {server: "https://a.example.com"}}
+- {name: b, cluster: {server: "https://b.example.com", certificate-authority: ca.crt}}
+contexts:
+- {name: a, context: {cluster: a, user: u}}
+- {name: b, context: {cluster: b, user: u}}
+users:
+- {name: u, user: {client-certificate: certs/u.crt, client-key: certs/u.key}}
+`)
+	var out bytes.Buffer
+	create := func(name, from string) error {
+		out.Reset()
+		return mgr.Create(context.Background(), menu.NewCluster{Name: name, Type: config.TypeKubernetes, Color: "blue", CopyFrom: from}, nil, &out)
+	}
+	if err := create("vendor", src); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(src)
+	info, err := kubeconfig.Read(p.KubeConfig("vendor"))
+	if text := f.h.Read(t, ".kube/config.vendor"); err != nil || info.Server != "https://b.example.com" || info.CAFile != filepath.Join(dir, "ca.crt") ||
+		!strings.Contains(text, filepath.Join(dir, "certs/u.key")) || strings.Contains(text, "a.example.com") {
+		t.Errorf("%+v %v\n%s", info, err, text)
+	}
+	for _, want := range []string{"missing file " + filepath.Join(dir, "certs/u.crt"), "kubewarp import"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out.String())
+		}
+	}
+	for name, from := range map[string]string{
+		"none": filepath.Join(dir, "nothing"), "text": f.h.Write(t, "vendor/text", "hello"), "empty": f.h.Write(t, "vendor/empty", ""),
+	} {
+		if err := create("x-"+name, from); err == nil || strings.Contains(configNames(t, f), "x-"+name) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := os.Lstat(p.KubeConfig("x-" + name)); err == nil {
+			t.Errorf("%s left a file", name)
+		}
+	}
+}
+
+// Leaving the editor without a usable kubeconfig adds nothing.
+func TestCreateNeedsContent(t *testing.T) {
+	for name, tt := range map[string]struct{ script, want string }{
+		"unchanged":  {"true", "nothing was filled in"},
+		"no context": {`echo '# only a comment' >> "$1"`, "no server"},
+		"not yaml":   {`echo '{[' > "$1"`, "cannot be used"},
+		"removed":    {`/bin/rm "$1"`, "cannot be used"},
+	} {
+		f := newFixture(t)
+		editor := f.h.Write(t, "bin/editor", "#!/bin/sh\n"+tt.script+"\n")
+		if err := os.Chmod(editor, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.h.Setenv("EDITOR", editor)
+		p, mgr := manageEnv(t, f)
+		var out bytes.Buffer
+		err := mgr.Create(context.Background(), menu.NewCluster{Name: "tpl", Type: config.TypeKubernetes, Color: "blue"}, nil, &out)
+		if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(out.String(), "created") {
+			t.Errorf("%s: %v\n%s", name, err, out.String())
+		}
+		if _, err := os.Lstat(p.KubeConfig("tpl")); err == nil || strings.Contains(configNames(t, f), "tpl") {
+			t.Errorf("%s: a file or an entry stayed", name)
+		}
+	}
+}
+
+// A mistake in the template can be corrected: what was typed is still there.
+func TestFillInAgain(t *testing.T) {
+	f := newFixture(t)
+	good := testutil.KubeConfig("https://api.tpl.example.com:6443")
+	editor := f.h.Write(t, "bin/editor", "#!/bin/sh\nif /bin/grep -q typed \"$1\"; then /bin/cat > \"$1\" <<'E'\n"+good+"\nE\nelse echo '{[ typed' > \"$1\"; fi\n")
+	if err := os.Chmod(editor, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.h.Setenv("EDITOR", editor)
+	for answer, ok := range map[string]bool{"n\n": false, "\n": true} {
+		file := f.h.Write(t, "tpl", manage.Template)
+		// A real file, as a terminal is: the editor gets it too and must not use up the answer.
+		stdin, err := os.Open(f.h.Write(t, "answer", answer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stdin.Close()
+		var stderr bytes.Buffer
+		env := Env{Environ: f.h.Environ(), Stdin: stdin, Stderr: &stderr, Interactive: true}
+		err = fillIn(env, file, io.Discard)
+		if (err == nil) != ok || !strings.Contains(stderr.String(), "Open the editor again") {
+			t.Errorf("answer %q: %v\n%s", answer, err, stderr.String())
+		}
+	}
+}
+
+// A real login process is still open while the cluster is renamed and deleted: no file with
+// its token may appear for a cluster that is gone.
+func TestChangeDuringLogin(t *testing.T) {
+	f := newFixture(t)
+	p, mgr := manageEnv(t, f)
+	testutil.SetState(t, f.state, "prod", "expired")
+	started, finish := filepath.Join(f.state, "started"), filepath.Join(f.state, "finish")
+	bin := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = login ]; then : > '" + started + "'; while [ ! -e '" + finish + "' ]; do /bin/sleep 0.05; done\n" +
+		"printf '# token\\n' >> \"$KUBECONFIG\"; exit 0; fi\necho 'error: You must be logged in to the server (Unauthorized)' >&2; exit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "oc"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.h.Setenv("PATH", bin+":"+f.h.Getenv("PATH"))
+	_, loginMgr := manageEnv(t, f)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var out bytes.Buffer
+		loginMgr.Test(context.Background(), "prod", strings.NewReader(""), &out)
+	}()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the login did not start")
+		}
+	}
+	rerr := mgr.Rename("prod", "live")
+	derr := mgr.Delete("prod")
+	if err := os.WriteFile(finish, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	for name, err := range map[string]error{"rename": rerr, "delete": derr} {
+		if err == nil || !strings.Contains(err.Error(), "a login of prod is running") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if !strings.Contains(configNames(t, f), "name: prod") || !strings.Contains(f.h.Read(t, ".kube/config.prod"), "# token") {
+		t.Error("the cluster or its token is gone")
+	}
+	if err := mgr.Delete("prod"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(p.KubeConfig("prod")); err == nil {
+		t.Error("the kubeconfig stayed after the login ended")
 	}
 }

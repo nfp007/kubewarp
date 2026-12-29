@@ -247,7 +247,8 @@ clusters:
 | `login` | how users log in to a Kubernetes cluster: [see below](#logins-in-a-list) |
 | `requires` | features a reader must know; a kubewarp that does not asks for an update |
 
-Refused anywhere in the file: private keys, tokens, passwords, client secrets, commands. Other
+Refused anywhere in the file: private keys, tokens, passwords, client secrets, commands. The file
+holds one list: a second YAML document (after a line `---`) is refused too. Other
 unknown fields are ignored with a note. Lists of version 1 (only `name`, `server`, `type`,
 `color`, no `id`) still work with `kw import`. kubewarp 0.6 and older cannot read version 2.
 
@@ -270,8 +271,16 @@ suggest fields:
 ```
 
 `kw export` does not write this line, so add it again after an export with `--force`. The schema
-marks unknown fields as mistakes, to catch typos; kubewarp ignores them with a note. It cannot see
-everything: kubewarp also checks that names and IDs are used only once, and reads the certificates.
+and kubewarp differ only here:
+
+| In the list | Schema | kubewarp |
+|---|---|---|
+| unknown field | a mistake, to catch typos | ignored with a note |
+| cluster with the name of a kubewarp command, such as `list` | a mistake | reads the list, but cannot add this cluster and says so |
+| name or other text that YAML reads as a number, such as `name: 1` | wants quotes: `name: "1"` | accepted |
+| field without a value (`color:`), empty optional field of `login` | a mistake | as if it were left out |
+| other fields of a `retired` cluster | checked | ignored |
+| name or ID used twice, broken certificate or IPv6 address, private key in a text or comment, second YAML document | not seen | refused |
 
 ## Logins in a list
 

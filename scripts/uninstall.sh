@@ -44,22 +44,40 @@ done
 begin='# >>> kubewarp >>>'
 end='# <<< kubewarp <<<'
 
+rc_files=("${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile")
+
+# check_block <file>: say what is wrong if the markers are not one complete pair, each on a
+# line of its own. Where the block ends is not known then, and what follows may be the user's.
+check_block() {
+  [ -f "$1" ] || return 0
+  awk -v b="$begin" -v e="$end" -v file="$1" '
+    function wrong(line, what) {
+      printf "%s: line %d: %s\n", file, line, what
+      failed = 1
+      exit 1
+    }
+    { text = $0; gsub(/^[ \t\r]+|[ \t\r]+$/, "", text) }
+    !index($0, b) && !index($0, e) { next }
+    text != b && text != e { wrong(NR, "a marker of the kubewarp block is not on a line of its own") }
+    text == b && start { wrong(NR, "the kubewarp block starts a second time") }
+    text == b { start = NR; next }
+    !start { wrong(NR, "the kubewarp block ends here, but its start (" b ") is missing") }
+    stop { wrong(NR, "the kubewarp block ends a second time") }
+    { stop = NR }
+    END {
+      if (!failed && start && !stop) wrong(start, "the kubewarp block starts here, but its end (" e ") is missing")
+      exit failed
+    }' "$1" >&2
+}
+
 # remove_block <file>: take out the marked block. The file is written in place, so its mode
 # and a symlink to it stay.
 remove_block() {
   local tmp
   [ -f "$1" ] || return 0
-  grep -qF -e "$begin" -e "$end" "$1" || return 0
-  # Only a complete block: with one marker missing, the end of it is not known.
-  if ! awk -v b="$begin" -v e="$end" '
-    $0 == b { nb++ }
-    $0 == e { ne++; if (nb != 1) bad = 1 }
-    END { exit !(nb == 1 && ne == 1 && !bad) }' "$1"; then
-    echo "  note: the kubewarp block in $1 is not complete; remove it by hand" >&2
-    return 0
-  fi
+  grep -qF -e "$begin" "$1" || return 0
   tmp=$(mktemp)
-  awk -v b="$begin" -v e="$end" '$0 == b { skip = 1 } !skip { print } $0 == e { skip = 0 }' "$1" >"$tmp"
+  awk -v b="$begin" -v e="$end" 'index($0, b) { skip = 1 } !skip { print } index($0, e) { skip = 0 }' "$1" >"$tmp"
   if cat "$tmp" >"$1"; then
     rm -f "$tmp"
     echo "✓ removed the kubewarp block from $1"
@@ -67,6 +85,27 @@ remove_block() {
     echo "  note: could not write $1; its new content is in $tmp" >&2
   fi
 }
+
+# xdg <value> <default>: like kubewarp, ignore a directory that is not absolute.
+xdg() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "$2" ;;
+  esac
+}
+config=$(xdg "${XDG_CONFIG_HOME:-}" "$HOME/.config")
+cache=$(xdg "${XDG_CACHE_HOME:-}" "$HOME/.cache")
+state=$(xdg "${XDG_STATE_HOME:-}" "$HOME/.local/state")
+
+# Before anything is removed.
+broken=0
+for f in "${rc_files[@]}"; do
+  check_block "$f" || broken=1
+done
+if [ "$broken" = 1 ]; then
+  echo "kubewarp uninstall: nothing was removed; correct or delete the kubewarp lines there, then try again" >&2
+  exit 1
+fi
 
 bin="$dir/kubewarp"
 if [ -x "$bin" ]; then
@@ -80,17 +119,16 @@ else
   echo "  kubewarp not found in $dir (set KUBEWARP_INSTALL_DIR if installed elsewhere)"
 fi
 
-fish="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/kubewarp.fish"
-if [ -f "$fish" ]; then
+fish="$config/fish/conf.d/kubewarp.fish"
+if [ -f "$fish" ] || [ -L "$fish" ]; then
   rm -f "$fish"
   echo "✓ removed $fish"
 fi
-for f in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+for f in "${rc_files[@]}"; do
   remove_block "$f"
 done
 
 if [ "$purge" = 1 ]; then
-  rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/kubewarp" "${XDG_CACHE_HOME:-$HOME/.cache}/kubewarp" \
-    "${XDG_STATE_HOME:-$HOME/.local/state}/kubewarp"
+  rm -rf "$config/kubewarp" "$cache/kubewarp" "$state/kubewarp"
   echo "✓ removed config, cache and state"
 fi

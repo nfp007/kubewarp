@@ -82,7 +82,7 @@ func TestDoctorLists(t *testing.T) {
 	list = strings.Replace(teamList2, "example-team-4m2x8c", "other-team-4m2x8c", 1)
 	doctor(ExitError, "the address has another list now", "kw sync remove")
 	list, f.http = teamList2, nil
-	doctor(ExitError, "certificate", "SSL_CERT_FILE")
+	doctor(ExitError, "certificate", "or set SSL_CERT_FILE")
 	f.h.Setenv("KUBEWARP_SYNC", "off")
 	f.http = srv.Client()
 	doctor(ExitOK, "KUBEWARP_SYNC=off is set")

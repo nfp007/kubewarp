@@ -64,11 +64,39 @@ func TestNewer(t *testing.T) {
 		{"0.2.0", "0.2.1", false, true},
 		{"1.0.0", "1.0.0-rc1", true, true},
 		{"1.0.0-rc1", "1.0.0", false, true},
+		{"1.0.0-rc10", "1.0.0-rc9", true, true},
+		{"1.0.0-rc9", "1.0.0-rc10", false, true},
+		{"1.0.0-rc.10", "1.0.0-rc.9", true, true},
+		{"1.0.0-rc2", "1.0.0-beta10", true, true},
+		{"1.0.0-rc1", "1.0.0-rc", true, true},
+		{"1.0.0-rc2", "1.0.0-rc2", false, true},
 		{"1.0.0", "dev", false, false},
 		{"1.0", "0.1.0", false, false},
 	} {
 		if n, ok := Newer(tc.a, tc.b); n != tc.newer || ok != tc.ok {
 			t.Errorf("Newer(%s, %s) = %v, %v", tc.a, tc.b, n, ok)
+		}
+	}
+}
+
+// A local directory can be given relative to the current one, as in install.sh.
+func TestRelativeDirectory(t *testing.T) {
+	dir := testutil.Release(t, "1.2.3", "new binary")
+	t.Chdir(filepath.Dir(dir))
+	for _, base := range []string{filepath.Base(dir), "./" + filepath.Base(dir) + "/"} {
+		s := Source{Base: base}
+		rel, err := s.Latest(t.Context(), "linux", "amd64")
+		if err != nil {
+			t.Errorf("%s: %v", base, err)
+			continue
+		}
+		if bin, err := s.Binary(t.Context(), rel); err != nil || string(bin) != "new binary" {
+			t.Errorf("%s: %q %v", base, bin, err)
+		}
+	}
+	for _, base := range []string{"http://example.com/x", "file://" + dir} {
+		if _, err := (Source{Client: http.DefaultClient, Base: base}).Latest(t.Context(), "linux", "amd64"); err == nil || !strings.Contains(err.Error(), "only https") {
+			t.Errorf("%s: %v", base, err)
 		}
 	}
 }

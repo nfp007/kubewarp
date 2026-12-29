@@ -5,7 +5,6 @@ package teamsync
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -576,40 +575,7 @@ func (p *plan) linkTo(store manage.Store, cfg *config.Config, of config.Cluster,
 			return cl.Name
 		}
 	}
-	entries, _ := os.ReadDir(store.Paths.KubeDir)
-	for _, e := range entries {
-		name, isOne := strings.CutPrefix(e.Name(), "config.")
-		if e.Type()&fs.ModeSymlink == 0 || !isOne && e.Name() != "config" || isOne && gone(name) {
-			continue
-		}
-		path := filepath.Join(store.Paths.KubeDir, e.Name())
-		if leadsTo(path, mine) {
-			return path
-		}
-	}
-	return ""
-}
-
-// leadsTo reports whether the symlink path points to file, also over other symlinks.
-func leadsTo(path string, file fs.FileInfo) bool {
-	for range 40 { // the kernel's limit
-		to, err := os.Readlink(path)
-		if err != nil {
-			return false
-		}
-		if !filepath.IsAbs(to) {
-			to = filepath.Join(filepath.Dir(path), to)
-		}
-		st, err := os.Lstat(to)
-		if err != nil {
-			return false
-		}
-		if os.SameFile(st, file) {
-			return true
-		}
-		path = to
-	}
-	return false
+	return store.LinkTo(p.file(store, of), gone)
 }
 
 // taken returns why no cluster can get the name now, "" if one can. free are the clusters

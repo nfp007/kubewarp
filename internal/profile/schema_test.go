@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nfp007/kubewarp/internal/config"
@@ -82,9 +83,9 @@ func TestSchema(t *testing.T) {
 	listFields := yamlKeys(reflect.TypeFor[Profile]())
 	same("list", keys(obj(root, "properties")), slices.DeleteFunc(listFields, func(k string) bool { return k == "-" }))
 	same("cluster", keys(obj(cluster, "properties")), yamlKeys(reflect.TypeFor[Cluster]()))
-	same("type", words(at(cluster, "properties", "type", "enum")), config.Types)
-	same("color", words(at(cluster, "properties", "color", "enum")), config.Colors)
-	same("state", words(at(cluster, "properties", "state", "enum")), []string{StateActive, StateRetired})
+	same("type", words(at(cluster, "properties", "type", "enum")), append([]string{""}, config.Types...))
+	same("color", words(at(cluster, "properties", "color", "enum")), append([]string{""}, config.Colors...))
+	same("state", words(at(cluster, "properties", "state", "enum")), []string{"", StateActive, StateRetired})
 
 	number("version", at(root, "properties", "version", "const"), CurrentVersion)
 	number("clusters", at(root, "properties", "clusters", "maxItems"), maxClusters)
@@ -96,6 +97,9 @@ func TestSchema(t *testing.T) {
 	number("ca", at(cluster, "properties", "ca", "maxLength"), MaxCA)
 	pattern("label", at(cluster, "properties", "labels", "propertyNames", "pattern"), labelRE)
 	pattern("label value", at(cluster, "properties", "labels", "additionalProperties", "pattern"), valueRE)
+
+	pattern("label secret", at(cluster, "properties", "labels", "propertyNames", "not", "pattern"),
+		regexp.MustCompile(anyCase(strings.TrimPrefix(secretKeyRE.String(), "(?i)"))))
 
 	var methods []string
 	rules, _ := at(login, "allOf").([]any)
@@ -112,7 +116,8 @@ func TestSchema(t *testing.T) {
 			}
 			switch f.name {
 			case "serverID": // one value only
-				if at(props, f.name, "const") != aksServerID {
+				pattern(f.name, at(props, f.name, "pattern"), regexp.MustCompile("^"+anyCase(aksServerID)+"$"))
+				if at(props, f.name, "default") != aksServerID {
 					t.Errorf("%s: wrong serverID", m)
 				}
 			case "scopes":
@@ -131,4 +136,10 @@ func TestSchema(t *testing.T) {
 	}
 	same("methods", methods, known)
 	same("method", words(at(login, "properties", "method", "enum")), known)
+}
+
+// anyCase returns the pattern s for small and capital letters: the patterns of JSON Schema
+// have no (?i).
+func anyCase(s string) string {
+	return regexp.MustCompile("[a-z]").ReplaceAllStringFunc(s, func(c string) string { return "[" + strings.ToUpper(c) + c + "]" })
 }

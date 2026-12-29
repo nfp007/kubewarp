@@ -128,6 +128,13 @@ func TestParseListRejects(t *testing.T) {
 		"login scope":       {one("    login: {method: oidc, issuer: \"https://i\", clientID: x, scopes: [\"a b\"]}\n"), "invalid scopes"},
 		"login openshift":   {list("  - {id: a-222222, name: a, server: \"https://api.a.example.com:6443\", login: {method: gke}}\n"), "write type: kubernetes"},
 		"login field":       {one("    login: {method: gke, issuer: \"https://i\"}\n"), "issuer does not belong"},
+		"lock name":         {list("  - {id: a-222222, name: x.LOCK, server: \"https://a\"}\n"), "invalid name \"x.LOCK\" (oc and kubectl use config.x.LOCK as a lock file)"},
+		"option name":       {list("  - {id: a-222222, name: -a, server: \"https://a\"}\n"), "like an option"},
+		"long name":         {list("  - {id: a-222222, name: " + strings.Repeat("a", 101) + ", server: \"https://a\"}\n"), "longer than 100"},
+		"two lists":         {one("") + "---\n" + one(""), "more than one YAML document (line 9)"},
+		"second, secret":    {one("") + "---\npassword: s3cret\n", "must not hold \"password\""},
+		"third, secret":     {one("") + "---\n---\nx: [{token: s3cret}]\n", "must not hold \"token\""},
+		"second, broken":    {one("") + "---\na: [\n", "not a valid cluster list"},
 		"wrong kind":        {one("    labels: [a]\n"), "not a valid cluster list"},
 	} {
 		_, err := Parse([]byte(tc.data))
@@ -135,6 +142,16 @@ func TestParseListRejects(t *testing.T) {
 			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		} else if strings.ContainsAny(err.Error(), "\x1b") || strings.Contains(err.Error(), "s3cret") {
 			t.Errorf("%s: unclean message %q", name, err)
+		}
+	}
+}
+
+// A mark at the start or the end of the only document is no second one.
+func TestParseDocumentMarks(t *testing.T) {
+	list := "version: 2\nid: team-222222\nclusters: [{id: a-222222, name: a, server: \"https://a\"}]\n"
+	for _, data := range []string{"---\n" + list, list + "...\n", list + "---\n", list + "---\n# end\n"} {
+		if p, err := Parse([]byte(data)); err != nil || len(p.Clusters) != 1 {
+			t.Errorf("%q: %v", data, err)
 		}
 	}
 }

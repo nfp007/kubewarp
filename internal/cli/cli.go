@@ -167,11 +167,15 @@ func newRoot(env Env) *cobra.Command {
 	return root
 }
 
-// typeArgErrors makes the wrong number of arguments a usage error for c and below.
+// typeArgErrors makes wrong arguments, and options that exclude each other, usage errors for
+// c and below.
 func typeArgErrors(c *cobra.Command) {
 	if check := c.Args; check != nil {
 		c.Args = func(c *cobra.Command, args []string) error {
 			if err := check(c, args); err != nil {
+				return usageError{err}
+			}
+			if err := c.ValidateFlagGroups(); err != nil { // cobra checks them later, untyped
 				return usageError{err}
 			}
 			return nil

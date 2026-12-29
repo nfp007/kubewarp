@@ -78,6 +78,9 @@ type Details struct {
 	MCP []string
 }
 
+// ManageTitle is the title of the manage screen.
+const ManageTitle = "kubewarp — manage"
+
 // WithManager enables the manage screen (key `e` in the switch menu).
 func (m Model) WithManager(mgr *Manager, keys keymap.Map, title string) Model {
 	m.mgr, m.mkeys, m.manageTitle = mgr, keys, title

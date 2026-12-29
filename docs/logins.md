@@ -39,6 +39,7 @@ give each its own file, then run `kw import`:
 Programs that sign you in by themselves open a browser whenever they are called without a
 valid login. So kubewarp does not call them for the menu: it only asks the server whether
 it answers and shows `reachable`. Your login is checked when you switch to the cluster.
+This is also true for an OpenShift cluster whose kubeconfig names such a program.
 
 Clusters that share a login, such as an AWS profile, need it once.
 
@@ -52,7 +53,15 @@ sets up is always one of the first row.
 |---|---|
 | `aws`, `aws-iam-authenticator`, `gke-gcloud-auth-plugin`, `kubelogin`, `kubectl oidc-login`, used in the usual way | runs it |
 | any other, such as `tsh` or a script | does not run it until you allow it: the background check only asks whether the server answers |
-| a known name with another path, or with settings that make it run something else | treated like any other |
+| one of these with another path, other settings or an unusual option | treated like any other |
+
+"The usual way" is what the provider's own tools write: `aws eks get-token`,
+`aws-iam-authenticator token`, `kubelogin get-token` or `kubectl oidc-login get-token`, with the
+cluster, region, profile, role, tenant or issuer. An Azure login must be for AKS
+(`--server-id`): for another Azure service, kubewarp asks.
+
+The login program's token goes to the server in the kubeconfig, also when it is used in the
+usual way. So import kubeconfigs only from people you trust.
 
 The first time you switch to such a cluster, kubewarp shows the whole command and asks. "Do not
 run it" is preselected and does not switch. Your answer is kept for that cluster (`program:` in

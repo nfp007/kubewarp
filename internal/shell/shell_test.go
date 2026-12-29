@@ -114,6 +114,9 @@ oc version --client
 oc version --client=true
 oc --kubeconfig=/x get pods
 oc help
+oc get routes --help
+oc get nodes -o wide -h
+oc exec pod -- ls --help; ` + rc + `
 ` + Select(sh, "/k/config.dev", "dev") + `oc get pods
 oc login -w; ` + rc + "\n"
 			cmd := exec.Command(bin, "-c", script)
@@ -122,6 +125,7 @@ oc login -w; ` + rc + "\n"
 			want := []string{
 				"oc: no cluster selected; run kw", "rc=1",
 				"ran version --client\n", "ran version --client=true", "ran --kubeconfig=/x get pods", "ran help",
+				"ran get routes --help", "ran get nodes -o wide -h",
 				"ran get pods", "ran login -w", "rc=0",
 			}
 			got := string(out)
@@ -129,6 +133,9 @@ oc login -w; ` + rc + "\n"
 				if !strings.Contains(got, w) {
 					t.Errorf("output lacks %q:\n%s", w, got)
 				}
+			}
+			if strings.Contains(got, "ran exec") {
+				t.Errorf("--help after -- belongs to the other command:\n%s", got)
 			}
 			if strings.Count(got, "ran get pods") != 1 {
 				t.Errorf("unselected oc get pods ran:\n%s", got)
@@ -372,6 +379,9 @@ func TestBashCompletion(t *testing.T) {
 		{"kw '*'", "1", ","},
 		{"kw login d", "2", "dev,"},
 		{"kw list d", "2", "dev,"},
+		{"kw list prod d", "3", "dev,"},
+		{"kw ls prod dev p", "4", "prod,pre*,"},
+		{"kw login prod d", "3", ","},
 		{"kw clone d", "2", "dev,"},
 		{"kw import d", "2", ","}, // left to bash: file names
 	} {
@@ -397,6 +407,9 @@ printf '<%s>' "$@" | { read -r l; printf 'got-%s%sx\n' "$l" "$sep"; }`)
 		{"kw sync list ", "<sync><list>"},
 		{"kw login ", "<2>"},
 		{"kw clone ", "<2>"},
+		{"kw list ", "<2>"},
+		{"kw list prod ", "<2>"},
+		{"kw ls prod dev ", "<2>"},
 		{"kw clone prod ", ""}, // the new name
 		{"kw sync add ", ""},
 		{"kw export ", ""},
@@ -446,6 +459,33 @@ func TestInitWithAliases(t *testing.T) {
 			if !strings.Contains(out, "switched") || !strings.Contains(out, "kubecolor") || !strings.Contains(out, "kubectl: no cluster selected; run k") ||
 				strings.Contains(out, "parse error") || strings.Contains(out, "is a function") || strings.Contains(out, "shell function") {
 				t.Errorf("%s", out)
+			}
+		})
+	}
+}
+
+// A shell started from one where kubewarp ran keeps the KUBECONFIG it inherits, also one
+// the user set after "kw none".
+func TestChildShellKeepsKubeconfig(t *testing.T) {
+	for _, sh := range Shells {
+		t.Run(sh, func(t *testing.T) {
+			code, err := Init(sh, Options{Fn: "kw", NonePath: "/none"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			own := "export KUBECONFIG=/my/own\n"
+			if sh == "fish" {
+				own = "set -gx KUBECONFIG /my/own\n"
+			}
+			show := "\necho \"<$KUBECONFIG>\"\n"
+			if out := runShell(t, sh, t.TempDir(), own+code+show); !strings.Contains(out, "</none>") {
+				t.Errorf("new shell: %s", out)
+			}
+			if out := runShell(t, sh, t.TempDir(), Unselect(sh, "/none")+own+code+show); !strings.Contains(out, "</my/own>") {
+				t.Errorf("child after none: %s", out)
+			}
+			if out := runShell(t, sh, t.TempDir(), Select(sh, "/k/config.dev", "dev")+code+show); !strings.Contains(out, "</k/config.dev>") {
+				t.Errorf("child after dev: %s", out)
 			}
 		})
 	}

@@ -57,26 +57,35 @@
           "maxLength": 80
         },
         "name": {
-          "description": "Name in the menu, and of the file ~/.kube/config.<name>. Must be unique in the list; capitals make no difference. Names of kubewarp commands, such as list, are not allowed.",
+          "description": "Name in the menu, and of the file ~/.kube/config.<name>. Must be unique in the list; capitals make no difference. A cluster with the name of a kubewarp command, such as list, cannot be added.",
           "type": "string",
           "pattern": "^[A-Za-z0-9._][A-Za-z0-9._-]*$",
           "maxLength": 100,
           "not": {
-            "pattern": "^(\\.{1,2}|(.*\\.)?[Ll][Oo][Cc][Kk])$"
+            "anyOf": [
+              {
+                "pattern": "^(\\.{1,2}|(.*\\.)?[Ll][Oo][Cc][Kk])$"
+              },
+              {
+                "description": "Commands of kubewarp.",
+                "pattern": "^([Cc][Ll][Oo][Nn][Ee]|[Cc][Oo][Mm][Pp][Ll][Ee][Tt][Ee]|[Dd][Oo][Cc][Tt][Oo][Rr]|[Ee][Xx][Pp][Oo][Rr][Tt]|[Hh][Ee][Ll][Pp]|[Ii][Mm][Pp][Oo][Rr][Tt]|[Ll][Ii][Ss][Tt]|[Ll][Oo][Gg][Ii][Nn]|[Ll][Ss]|[Mm][Aa][Nn][Aa][Gg][Ee]|[Nn][Ee][Ww]|[Nn][Oo][Nn][Ee]|[Ss][Ee][Tt][Uu][Pp]|[Ss][Yy][Nn][Cc]|[Uu][Nn][Ii][Nn][Ss][Tt][Aa][Ll][Ll]|[Uu][Pp][Dd][Aa][Tt][Ee]|[Vv][Ee][Rr][Ss][Ii][Oo][Nn])$"
+              }
+            ]
           }
         },
         "type": {
-          "description": "Guessed from the server if missing.",
+          "description": "Guessed from the server if missing: https://api.…:6443 is openshift.",
           "type": "string",
           "enum": [
             "openshift",
-            "kubernetes"
+            "kubernetes",
+            ""
           ]
         },
         "server": {
           "description": "Address of the API server: https, without a login, query or fragment.",
           "type": "string",
-          "pattern": "^https://[^\\s@?#/]+(/[^\\s@?#]*)?$",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://(([A-Za-z0-9._~!$&'()*+,;=<>\"\\]-]|%(25|[89A-Fa-f][0-9A-Fa-f]))+|\\[[0-9A-Fa-f:.]+(%25[!-Z^-~]+)?\\])(:[0-9]*)?(/([!\"$&->@-~]|%[0-9A-Fa-f]{2})*)?\\??#?$",
           "examples": [
             "https://api.prod.example.com:6443"
           ]
@@ -93,7 +102,8 @@
             "cyan",
             "orange",
             "white",
-            "black"
+            "black",
+            ""
           ]
         },
         "description": {
@@ -101,11 +111,15 @@
           "type": "string"
         },
         "labels": {
-          "description": "Your own key and value pairs, such as env: prod.",
+          "description": "Your own key and value pairs, such as env: prod. A key must not end like a credential, such as db-password.",
           "type": "object",
           "maxProperties": 32,
           "propertyNames": {
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,62}$"
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,62}$",
+            "not": {
+              "description": "Names of credentials.",
+              "pattern": "([Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Tt][Oo][Kk][Ee][Nn]|[Tt][Oo][Kk][Ee][Nn][-_]?[Ff][Ii][Ll][Ee]|[Aa][Cc][Cc][Ee][Ss][Ss][-_]?[Kk][Ee][Yy]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee][-_]?[Kk][Ee][Yy]|[Cc][Ll][Ii][Ee][Nn][Tt][-_]?[Kk][Ee][Yy]|[Cc][Ll][Ii][Ee][Nn][Tt][-_]?[Kk][Ee][Yy][-_]?[Dd][Aa][Tt][Aa])$"
+            }
           },
           "additionalProperties": {
             "type": [
@@ -122,8 +136,27 @@
           "maxLength": 65536
         },
         "insecure": {
-          "description": "true: no certificate checks for this cluster.",
-          "type": "boolean",
+          "description": "true: no certificate checks for this cluster. Write true or false; the words are read too.",
+          "enum": [
+            true,
+            false,
+            "y",
+            "Y",
+            "yes",
+            "Yes",
+            "YES",
+            "on",
+            "On",
+            "ON",
+            "n",
+            "N",
+            "no",
+            "No",
+            "NO",
+            "off",
+            "Off",
+            "OFF"
+          ],
           "default": false
         },
         "state": {
@@ -131,7 +164,8 @@
           "type": "string",
           "enum": [
             "active",
-            "retired"
+            "retired",
+            ""
           ],
           "default": "active"
         },
@@ -162,7 +196,17 @@
           "not": {
             "properties": {
               "insecure": {
-                "const": true
+                "enum": [
+                  true,
+                  "y",
+                  "Y",
+                  "yes",
+                  "Yes",
+                  "YES",
+                  "on",
+                  "On",
+                  "ON"
+                ]
               }
             },
             "required": [
@@ -173,13 +217,31 @@
         },
         {
           "if": {
-            "properties": {
-              "type": {
-                "const": "openshift"
+            "anyOf": [
+              {
+                "properties": {
+                  "type": {
+                    "const": "openshift"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "description": "No type, and the server looks like OpenShift.",
+                "properties": {
+                  "type": {
+                    "const": ""
+                  },
+                  "server": {
+                    "pattern": "^[Hh][Tt][Tt][Pp][Ss]://api\\.[^:/?#]*:6443([/?#]|$)"
+                  }
+                },
+                "required": [
+                  "server"
+                ]
               }
-            },
-            "required": [
-              "type"
             ]
           },
           "then": {
@@ -350,7 +412,8 @@
               "serverID": {
                 "description": "The same for all AKS clusters, so it can be left out.",
                 "type": "string",
-                "const": "6dae42f8-4368-4678-94ff-3960e28e3630"
+                "pattern": "^6[Dd][Aa][Ee]42[Ff]8-4368-4678-94[Ff][Ff]-3960[Ee]28[Ee]3630$",
+                "default": "6dae42f8-4368-4678-94ff-3960e28e3630"
               },
               "tenantID": {
                 "description": "Entra tenant: its ID or domain. Required with clientID.",

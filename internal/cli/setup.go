@@ -14,7 +14,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nfp007/kubewarp/internal/clean"
-	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/importer"
 	"github.com/nfp007/kubewarp/internal/paths"
 	"github.com/nfp007/kubewarp/internal/shell"
@@ -38,8 +37,8 @@ on the right (fish, zsh). kubewarp setup loads it from your shell config; by han
 		Args:      cobra.ExactArgs(1),
 		ValidArgs: shell.Shells,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !config.ValidName(name) || strings.ContainsAny(name, ".") {
-				return usagef("invalid function name %q", name)
+			if err := checkFnName(name); err != nil {
+				return err
 			}
 			if !slices.Contains(shell.PromptStyles, prompt) {
 				return usagef("invalid prompt style %q (%s)", prompt, strings.Join(shell.PromptStyles, ", "))
@@ -164,10 +163,10 @@ IDs and only name, server, type and colour.`,
 				fmt.Fprintln(env.Stdout, "nothing to import")
 				return nil
 			case dryRun:
-				fmt.Fprintf(env.Stdout, "dry run: %d cluster(s) not written\n", len(res.Added))
+				fmt.Fprintf(env.Stdout, "dry run: %s not written\n", plural(len(res.Added), "cluster"))
 				return nil
 			}
-			fmt.Fprintf(env.Stdout, "%d cluster(s) added to %s\n", len(res.Added), p.ConfigFile())
+			fmt.Fprintf(env.Stdout, "%s added to %s\n", plural(len(res.Added), "cluster"), p.ConfigFile())
 			return nil
 		},
 	}

@@ -63,15 +63,16 @@ config, and that function calls the binary and exports `KUBECONFIG` from its out
 All paths follow `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` on Linux and macOS.
 `KUBEWARP_KUBE_DIR` overrides `~/.kube`.
 
-Files holding tokens or settings are written with mode 0600 and replaced atomically
-(write to a temp file, then rename).
+New files holding tokens or settings get mode 0600; an existing `config.yaml` keeps its mode,
+unless the address of a list in it holds a login. All are replaced atomically (write to a temp
+file, then rename).
 
 ### Status model
 
 The menu never waits on the network. It draws every row from the status cache, then
 re-checks stale entries in parallel and updates each row as its result arrives.
 
-- `valid` and `reachable` entries are trusted for 60 seconds.
+- `valid`, `reachable`, `trusted` and `insecure` entries are used for 60 seconds.
 - Every other state is re-checked each time a menu opens.
 - Every login, from any entry point, writes its result to the cache.
 - One check with `oc` or `kubectl` per cluster at a time, across processes (file lock). The
@@ -85,7 +86,8 @@ re-checks stale entries in parallel and updates each row as its result arrives.
    local endpoint down, DNS, or an optional Teleport VNet check (interface, daemon,
    session expiry).
 
-Exit codes for scripting: 0 ok, 1 authentication failed, 2 cluster unreachable, 3 usage.
+Exit codes for scripting: 0 ok, 1 authentication failed, 2 cluster unreachable or its
+certificate not trusted, 3 wrong usage or unknown cluster.
 
 ### Key bindings
 
@@ -128,7 +130,7 @@ Built:
 - goreleaser builds archives, `checksums.txt` and SBOMs, and signs `checksums.txt` with an
   ECDSA P-256 key. Not cosign or GitHub attestations: users would need another program to
   check them, while this needs only Go's standard library and `openssl`.
-- Conventional Commits; the changelog is generated from them.
+- Conventional Commits. `CHANGELOG.md` and the release notes are written by hand.
 
 ## Alternatives considered
 

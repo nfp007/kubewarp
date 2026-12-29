@@ -15,7 +15,12 @@ import (
 )
 
 func configCmd(env Env) *cobra.Command {
-	c := &cobra.Command{Use: "config", Short: "Inspect the configuration"}
+	c := &cobra.Command{
+		Use:   "config",
+		Short: "Inspect the configuration",
+		Args:  cobra.NoArgs, // needs RunE: without it cobra prints the help for a wrong subcommand
+		RunE:  func(c *cobra.Command, _ []string) error { return c.Help() },
+	}
 	c.AddCommand(&cobra.Command{
 		Use:   "check",
 		Short: "Validate config.yaml strictly: unknown keys, values, kubeconfig files, keys",

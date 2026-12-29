@@ -3,10 +3,12 @@
 package profile
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"reflect"
 	"regexp"
@@ -81,15 +83,20 @@ var (
 
 // parseList reads version 2.
 func parseList(data []byte) (*Profile, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("not a valid cluster list: %s", clean.Text(err.Error()))
+	docs, err := documents(data)
+	if err != nil {
+		return nil, err
 	}
 	// First what must never be shared: also in fields this version does not know.
 	if strings.Contains(string(data), "PRIVATE KEY-----") {
 		return nil, errPrivateKey
 	}
-	if err := checkSecrets(&doc, false); err != nil {
+	for _, d := range docs {
+		if err := checkSecrets(d, false); err != nil {
+			return nil, err
+		}
+	}
+	if err := oneDocument(docs); err != nil {
 		return nil, err
 	}
 	p := &Profile{}
@@ -128,8 +135,12 @@ func parseList(data []byte) (*Profile, error) {
 		if c.Retired() { // its name may be in use again
 			continue
 		}
-		if err := config.CheckNewName(c.Name); err != nil || len(c.Name) > maxName {
-			errs = append(errs, fmt.Errorf("clusters[%d]: invalid name %q (allowed: up to %d of A-Z a-z 0-9 . _ -)", i, clean.Short(c.Name, maxName), maxName))
+		if len(c.Name) > maxName {
+			errs = append(errs, fmt.Errorf("clusters[%d]: the name %q is longer than %d characters", i, clean.Short(c.Name, maxName), maxName))
+			continue
+		}
+		if err := config.CheckNewName(c.Name); err != nil {
+			errs = append(errs, fmt.Errorf("clusters[%d]: %w", i, err))
 			continue
 		}
 		// Names become file names, and some file systems do not tell a from A.
@@ -144,8 +155,35 @@ func parseList(data []byte) (*Profile, error) {
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	p.Notes = unknown(doc.Content[0])
+	p.Notes = unknown(docs[0].Content[0])
 	return p, nil
+}
+
+// documents returns the YAML documents in data. The usual reading takes only the first one.
+func documents(data []byte) (docs []*yaml.Node, err error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var d yaml.Node
+		err := dec.Decode(&d)
+		if errors.Is(err, io.EOF) {
+			return docs, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("not a valid cluster list: %s", clean.Text(err.Error()))
+		}
+		docs = append(docs, &d)
+	}
+}
+
+// oneDocument refuses what follows the first document, which would be ignored without a
+// word. A mark (---) with nothing after it is fine.
+func oneDocument(docs []*yaml.Node) error {
+	for _, d := range docs[min(1, len(docs)):] {
+		if len(d.Content) > 0 && d.Content[0].Tag != "!!null" {
+			return fmt.Errorf("the file has more than one YAML document (line %d): a cluster list is only one, remove the line --- or make two files", d.Content[0].Line)
+		}
+	}
+	return nil
 }
 
 func idError(id string) error {

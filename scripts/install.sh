@@ -28,7 +28,8 @@ Environment:
   KUBEWARP_INSTALL_DIR  same as --dir
   KUBEWARP_NO_SETUP     1 = same as --no-setup
   KUBEWARP_BASE_URL     where the release files are (default: GitHub): another https address,
-                        or a local directory (your own build, needs no signature)
+                        or a local directory (your own build, needs no signature).
+                        Holds one release; --version then only checks which one it is
 EOF
 }
 
@@ -111,9 +112,11 @@ sha256() {
   fi
 }
 
-github=""
-if [ -z "$base" ]; then
-  github=1
+from="" release=""
+if [ -n "$base" ]; then
+  from=" from $base"
+  [ "$version" != latest ] || release="the one$from"
+else
   if [ "$version" = latest ]; then
     # The latest-release URL redirects to .../tag/<tag>; take the tag from the final URL.
     url=$(curl -fsSLI --proto '=https' --proto-redir '=https' -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") ||
@@ -128,7 +131,7 @@ case "$base" in
   *://*) die "KUBEWARP_BASE_URL must be an https address or a local directory" ;;
   *) [ -d "$base" ] || die "no such directory: $base" ;;
 esac
-check "✓ release to install: $version"
+check "✓ release to install: ${release:-$version$from}"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -148,8 +151,9 @@ fi
 # Archive names carry the version without the leading v: kubewarp_1.2.3_linux_amd64.tar.gz
 archive=$(awk -v s="_${os}_${arch}.tar.gz" 'substr($2, length($2) - length(s) + 1) == s && $2 ~ /^kubewarp_/ { print $2 }' "$tmp/checksums.txt" | head -1)
 [ -n "$archive" ] || die "no kubewarp archive for $os/$arch in $base/checksums.txt"
-if [ -n "$github" ] && [ "$archive" != "kubewarp_${version#v}_${os}_${arch}.tar.gz" ]; then
-  die "release $version contains the files of another version: $archive"
+# With KUBEWARP_BASE_URL and no --version, whatever is there.
+if [ "$version" != latest ] && [ "$archive" != "kubewarp_${version#v}_${os}_${arch}.tar.gz" ]; then
+  die "$base has $archive, not $version; nothing was installed"
 fi
 
 action "download $archive"

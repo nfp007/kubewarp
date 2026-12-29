@@ -356,7 +356,7 @@ func TestManageFromShell(t *testing.T) {
 	testutil.SetState(t, f.state, "prod", "valid")
 	f.run("list")
 
-	if code := f.run("shell", "bash", "manage"); code != ExitOK || !strings.Contains(f.menuView, " kube configs ") ||
+	if code := f.run("shell", "bash", "manage"); code != ExitOK || !strings.Contains(f.menuView, " kubewarp — manage ") ||
 		!strings.Contains(ansi.Strip(f.menuView), "[n] New") || !strings.Contains(ansi.Strip(f.menuView), "[r] Rename") {
 		t.Errorf("manage: %d\n%s", code, f.menuView)
 	}
@@ -417,10 +417,28 @@ func TestUsageErrors(t *testing.T) {
 		{"shell", "zsh", "nope"},
 		{"shell", "zsh", "list", "--nope"},
 		{"config", "check", "extra"},
+		{"config", "nope"},
+		{"sync", "remove", "x", "--keep", "--archive"},
+		{"shell", "zsh", "sync", "remove", "x", "--keep", "--archive"},
 	} {
 		if code := f.run(args...); code != ExitUsage || f.stdout.Len() != 0 {
 			t.Errorf("%v: %d %q %q", args, code, f.stdout.String(), f.stderr.String())
 		}
+	}
+}
+
+func TestConfigHelp(t *testing.T) {
+	f := newFixture(t)
+	if code := f.run("config"); code != ExitOK || !strings.Contains(f.stdout.String(), "config check") && !strings.Contains(f.stdout.String(), "Validate config.yaml") {
+		t.Errorf("config: %d %q %q", code, f.stdout.String(), f.stderr.String())
+	}
+}
+
+func TestDoctorCountsClusters(t *testing.T) {
+	f := newFixture(t)
+	f.h.Write(t, ".config/kubewarp/config.yaml", "version: 1\nclusters:\n  - {name: prod, type: openshift}\n")
+	if f.run("doctor"); !strings.Contains(f.stdout.String(), "(1 cluster)") {
+		t.Errorf("one cluster:\n%s", f.stdout.String())
 	}
 }
 

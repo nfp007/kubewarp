@@ -464,7 +464,7 @@ func TestImportNamesSkipped(t *testing.T) {
 	f.h.Write(t, ".kube/config.list", testutil.KubeConfig("https://a.example.com"))
 	f.h.Write(t, ".kube/config.dev.bak", testutil.KubeConfig("https://a.example.com"))
 	if code := f.run("import"); code != ExitOK || !strings.Contains(f.stdout.String(), "reserved") || !strings.Contains(f.stdout.String(), "backup") ||
-		!strings.Contains(f.stdout.String(), "2 cluster(s) added") {
+		!strings.Contains(f.stdout.String(), "2 clusters added") {
 		t.Errorf("import: %d\n%s", code, f.stdout.String())
 	}
 }
@@ -543,5 +543,113 @@ func TestMenuWarnsAboutLoginPrograms(t *testing.T) {
 	}
 	if f.run("doctor"); !strings.Contains(f.stdout.String(), "aws      not found; you may need it to log in to dev") {
 		t.Errorf("doctor:\n%s", f.stdout.String())
+	}
+}
+
+// A startup file whose block is not complete stops setup, --remove and uninstall before
+// anything is changed, in the other shells too.
+func TestSetupIncompleteBlock(t *testing.T) {
+	f := newFixture(t)
+	if code := f.run("setup", "--yes", "--shell", "zsh"); code != ExitOK {
+		t.Fatalf("setup: %d %s", code, f.stderr.String())
+	}
+	zshrc := f.h.Read(t, ".zshrc")
+	broken := "export A=1\n" + setup.BeginMarker + "\nexport MINE=1\n"
+	f.h.Write(t, ".bashrc", broken)
+	for _, args := range [][]string{
+		{"setup", "--yes", "--shell", "bash"},
+		{"setup", "--yes", "--shell", "zsh,bash", "--name", "k"},
+		{"setup", "--yes", "--remove"},
+		{"setup", "--dry-run", "--shell", "bash"},
+		{"uninstall", "--yes"},
+	} {
+		if code := f.run(args...); code != ExitError || !strings.Contains(f.stderr.String(), ".bashrc") || !strings.Contains(f.stderr.String(), "line 2:") {
+			t.Errorf("%v: %d %s", args, code, f.stderr.String())
+		}
+		if f.h.Read(t, ".bashrc") != broken || f.h.Read(t, ".zshrc") != zshrc {
+			t.Errorf("%v changed a file", args)
+		}
+	}
+	f.run("doctor")
+	if !strings.Contains(f.stderr.String()+f.stdout.String(), "line 2:") {
+		t.Errorf("doctor: %s%s", f.stdout.String(), f.stderr.String())
+	}
+}
+
+// --dry-run shows the block, not the rest of the startup file, which can hold secrets.
+func TestSetupDryRunShowsBlock(t *testing.T) {
+	f := newFixture(t)
+	f.h.Write(t, ".zshrc", "export TOKEN=secret\n")
+	dry := func(args ...string) string {
+		before := f.h.Read(t, ".zshrc")
+		if code := f.run(append([]string{"setup", "--dry-run", "--shell", "zsh"}, args...)...); code != ExitOK {
+			t.Fatalf("%v: %d %s", args, code, f.stderr.String())
+		}
+		out := f.stderr.String()
+		if strings.Contains(out, "secret") || strings.Contains(out, "AFTER") || f.h.Read(t, ".zshrc") != before {
+			t.Errorf("%v:\n%s", args, out)
+		}
+		return out
+	}
+	if out := dry(); !strings.Contains(out, "init zsh --prompt plain)") {
+		t.Errorf("new: %s", out)
+	}
+	if code := f.run("setup", "--yes", "--shell", "zsh"); code != ExitOK {
+		t.Fatal(f.stderr.String())
+	}
+	f.h.Write(t, ".zshrc", f.h.Read(t, ".zshrc")+"export AFTER=1\n")
+	if out := dry("--name", "k"); !strings.Contains(out, "init zsh --name k") {
+		t.Errorf("other name: %s", out)
+	}
+	if out := dry("--remove"); !strings.Contains(out, "would remove") || !strings.Contains(out, "init zsh --prompt plain)") {
+		t.Errorf("remove: %s", out)
+	}
+}
+
+// init and setup accept the same function names; those of the programs would break them.
+func TestFunctionNames(t *testing.T) {
+	f := newFixture(t)
+	for _, name := range []string{"oc", "kubectl", "kubewarp", "9x", "-x", "a.b", "a b", ""} {
+		for _, args := range [][]string{{"init", "bash"}, {"setup", "--yes", "--shell", "bash"}} {
+			if code := f.run(append(args, "--name="+name)...); code != ExitUsage || !strings.Contains(f.stderr.String(), "function name") || f.stdout.Len() != 0 {
+				t.Errorf("%v %q: %d %s", args, name, code, f.stderr.String())
+			}
+		}
+	}
+	for _, name := range []string{"k", "kube-warp", "_k9"} {
+		if code := f.run("init", "bash", "--name", name); code != ExitOK {
+			t.Errorf("%s: %d %s", name, code, f.stderr.String())
+		}
+	}
+	// One that an older version let through: setup replaces it, --remove takes it out.
+	old := string(setup.Content(setup.Target{Shell: "bash"}, nil, setup.Options{Name: "oc"}, false))
+	f.h.Write(t, ".bashrc", old)
+	if code := f.run("setup", "--yes", "--shell", "bash"); code != ExitOK || strings.Contains(f.h.Read(t, ".bashrc"), "--name") {
+		t.Errorf("old name: %d %s", code, f.h.Read(t, ".bashrc"))
+	}
+	f.h.Write(t, ".bashrc", old)
+	if code := f.run("setup", "--yes", "--shell", "bash", "--remove"); code != ExitOK || f.h.Read(t, ".bashrc") != "" {
+		t.Errorf("remove old name: %d %s", code, f.h.Read(t, ".bashrc"))
+	}
+}
+
+func TestSetupPromptRightBash(t *testing.T) {
+	f := newFixture(t)
+	for range 2 { // new, and set up already
+		if code := f.run("setup", "--yes", "--shell", "bash", "--prompt-right"); code != ExitOK || !strings.Contains(f.stderr.String(), "--prompt-right is not available in bash") {
+			t.Errorf("%d %s", code, f.stderr.String())
+		}
+	}
+	if f.run("setup", "--yes", "--shell", "zsh", "--prompt-right"); strings.Contains(f.stderr.String(), "not available") {
+		t.Errorf("zsh: %s", f.stderr.String())
+	}
+}
+
+// A block without its end is an error in doctor too, as setup refuses to touch it.
+func TestDoctorBrokenBlock(t *testing.T) {
+	f := newFixture(t)
+	f.h.Write(t, ".bashrc", setup.BeginMarker+"\nexport MINE=1\n")
+	if code := f.run("doctor"); code != ExitError || !strings.Contains(f.stdout.String(), "✗ bash ") {
+		t.Errorf("code %d\n%s", code, f.stdout.String())
 	}
 }

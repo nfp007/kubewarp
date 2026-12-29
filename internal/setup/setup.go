@@ -3,8 +3,8 @@
 // Package setup installs the shell integration into the user's shell startup files.
 //
 // fish gets a file of its own in conf.d. bash and zsh get a marked block in their rc file;
-// everything outside the block is kept byte for byte, a symlinked rc file stays a symlink
-// and its mode is kept. The installed code is one guarded line that runs `kubewarp init`,
+// everything outside the block is kept byte for byte. A symlinked file stays a symlink, and
+// its mode is kept. The installed code is one guarded line that runs `kubewarp init`,
 // so upgrades of kubewarp need no new setup.
 package setup
 
@@ -121,6 +121,14 @@ func (o Options) initArgs(sh string) string {
 
 func home(env Env) string { return env.Getenv("HOME") }
 
+// configHome is XDG_CONFIG_HOME, which counts only if absolute, as in package paths.
+func configHome(env Env) string {
+	if dir := env.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(dir) {
+		return dir
+	}
+	return filepath.Join(home(env), ".config")
+}
+
 // bashLoginFiles are the files a bash login shell looks for, in this order.
 var bashLoginFiles = []string{".bash_profile", ".bash_login", ".profile"}
 
@@ -128,11 +136,7 @@ var bashLoginFiles = []string{".bash_profile", ".bash_login", ".profile"}
 func File(env Env, sh string) string {
 	switch sh {
 	case "fish":
-		cfg := env.Getenv("XDG_CONFIG_HOME")
-		if cfg == "" {
-			cfg = filepath.Join(home(env), ".config")
-		}
-		return filepath.Join(cfg, "fish", "conf.d", "kubewarp.fish")
+		return filepath.Join(configHome(env), "fish", "conf.d", "kubewarp.fish")
 	case "zsh":
 		dir := env.Getenv("ZDOTDIR")
 		if dir == "" {
@@ -178,7 +182,7 @@ func Detect(env Env) []Target {
 			for _, name := range bashLoginFiles {
 				other := filepath.Join(home(env), name)
 				data, err := os.ReadFile(other) //nolint:gosec // fixed names in the home directory
-				if _, _, ok := blockRange(data); err == nil && ok && other != f {
+				if _, _, ok, berr := findMarkers(data); err == nil && (ok || berr != nil) && other != f {
 					out = append(out, Target{Shell: sh, File: other})
 				}
 			}
@@ -209,7 +213,8 @@ const (
 	Outdated = "set up with other options"
 )
 
-// Status reports whether t is set up with options o.
+// Status reports whether t is set up with options o. The error is a *BlockError if the
+// markers in the file are not one complete pair: then neither setup nor removal is safe.
 func Status(t Target, o Options) (string, error) {
 	data, err := os.ReadFile(t.File)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -224,11 +229,13 @@ func Status(t Target, o Options) (string, error) {
 		}
 		return Outdated, nil
 	}
-	block, ok := findBlock(data)
+	start, end, ok, err := findMarkers(data)
 	switch {
+	case err != nil:
+		return "", inFile(err, t.File)
 	case !ok:
 		return Missing, nil
-	case string(block) == blockText(t, o):
+	case string(data[start:end]) == blockText(t, o):
 		return Current, nil
 	}
 	return Outdated, nil
@@ -241,9 +248,11 @@ func Installed(t Target) (o Options, ok bool) {
 		return Options{}, false
 	}
 	if t.Shell != "fish" {
-		if data, ok = findBlock(data); !ok {
+		start, end, ok := blockRange(data)
+		if !ok {
 			return Options{}, false
 		}
+		data = data[start:end]
 	}
 	for line := range strings.Lines(string(data)) {
 		_, rest, found := strings.Cut(line, "kubewarp init "+t.Shell)
@@ -376,33 +385,85 @@ func blockText(t Target, o Options) string {
 	return BeginMarker + "\n" + code + EndMarker + "\n"
 }
 
-// findBlock returns the marked block including the markers and the final newline.
-func findBlock(data []byte) ([]byte, bool) {
-	start, end, ok := blockRange(data)
-	if !ok {
-		return nil, false
+// BlockError reports markers that are not one complete pair, each on a line of its own.
+// Where the block ends is not known then, and what follows may be the user's.
+type BlockError struct {
+	File    string
+	Line    int
+	Problem string
+}
+
+func (e *BlockError) Error() string {
+	return fmt.Sprintf("%s: line %d: %s; correct or delete the kubewarp lines there, then try again (nothing was changed)", e.File, e.Line, e.Problem)
+}
+
+func inFile(err error, file string) error {
+	var b *BlockError
+	if errors.As(err, &b) {
+		b.File = file
 	}
-	return data[start:end], true
+	return err
+}
+
+// findMarkers returns where the block is, including the markers and the final newline;
+// ok = false: there is none, or it is not complete (err).
+func findMarkers(data []byte) (start, end int, ok bool, err error) {
+	begin, pos, n := 0, 0, 0 // begin: line of the start marker
+	for line := range bytes.Lines(data) {
+		n++
+		isBegin, isEnd := bytes.Contains(line, []byte(BeginMarker)), bytes.Contains(line, []byte(EndMarker))
+		text, problem := string(bytes.TrimSpace(line)), ""
+		switch {
+		case !isBegin && !isEnd:
+		case text != BeginMarker && text != EndMarker:
+			problem = "a marker of the kubewarp block is not on a line of its own"
+		case isBegin && begin > 0:
+			problem = "the kubewarp block starts a second time"
+		case isBegin:
+			start, begin = pos, n
+		case begin == 0:
+			problem = "the kubewarp block ends here, but its start (" + BeginMarker + ") is missing"
+		case ok:
+			problem = "the kubewarp block ends a second time"
+		default:
+			end, ok = pos+len(line), true
+		}
+		if problem != "" {
+			return 0, 0, false, &BlockError{Line: n, Problem: problem}
+		}
+		pos += len(line)
+	}
+	if begin > 0 && !ok {
+		return 0, 0, false, &BlockError{Line: begin, Problem: "the kubewarp block starts here, but its end (" + EndMarker + ") is missing"}
+	}
+	return start, end, ok, nil
 }
 
 func blockRange(data []byte) (start, end int, ok bool) {
-	start = bytes.Index(data, []byte(BeginMarker))
-	if start < 0 {
-		return 0, 0, false
+	start, end, ok, _ = findMarkers(data)
+	return start, end, ok
+}
+
+// Preview returns only what Apply writes (remove = false) or takes out, without the rest of
+// the startup file, which can hold secrets.
+func Preview(t Target, o Options, remove bool) string {
+	if !remove {
+		if t.Shell == "fish" {
+			return Snippet("fish", o)
+		}
+		return blockText(t, o)
 	}
-	rel := bytes.Index(data[start:], []byte(EndMarker))
-	if rel < 0 {
-		return 0, 0, false
+	data, err := os.ReadFile(t.File)
+	if err != nil || t.Shell == "fish" {
+		return string(data)
 	}
-	end = start + rel + len(EndMarker)
-	if end < len(data) && data[end] == '\n' {
-		end++
-	}
-	return start, end, true
+	start, end, _ := blockRange(data)
+	return string(data[start:end])
 }
 
 // Content returns the new content of t's file with the integration installed (remove =
-// false) or removed. old is the current content (nil if the file does not exist).
+// false) or removed. old is the current content (nil if the file does not exist); its
+// markers must be complete, see Status.
 func Content(t Target, old []byte, o Options, remove bool) []byte {
 	if t.Shell == "fish" {
 		if remove {
@@ -434,7 +495,8 @@ func Content(t Target, old []byte, o Options, remove bool) []byte {
 	return out
 }
 
-// Apply installs (or removes) the integration for t.
+// Apply installs (or removes) the integration for t. Removing a symlinked fish file removes
+// the link: what it points at is the user's, for example in a dotfiles repository.
 func Apply(t Target, o Options, remove bool) error {
 	if t.Shell == "fish" {
 		if remove {
@@ -444,23 +506,25 @@ func Apply(t Target, o Options, remove bool) error {
 			}
 			return err
 		}
-		return fsutil.WriteAtomic(t.File, []byte(Snippet("fish", o)), 0o644)
+		path, mode, _, err := readRC(t.File)
+		if err != nil {
+			return err
+		}
+		return fsutil.WriteAtomic(path, []byte(Snippet("fish", o)), mode)
 	}
 	path, mode, old, err := readRC(t.File)
 	if err != nil {
 		return err
+	}
+	if _, _, _, err := findMarkers(old); err != nil {
+		return inFile(err, t.File)
 	}
 	return writeKeepingFile(path, Content(t, old, o, remove), mode)
 }
 
 // readRC resolves symlinks and returns the real path, its mode and content.
 func readRC(file string) (path string, mode fs.FileMode, data []byte, err error) {
-	path, mode = file, 0o644
-	if p, err := filepath.EvalSymlinks(file); err == nil {
-		path = p
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", 0, nil, err
-	}
+	path, mode = fsutil.Target(file), 0o644
 	data, err = os.ReadFile(path) //nolint:gosec // the user's own rc file
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -502,11 +566,7 @@ func writeKeepingFile(path string, data []byte, mode fs.FileMode) error {
 // still installed. They keep working beside kubewarp, but kubewarp's functions, defined
 // at startup, take precedence.
 func Legacy(env Env) []string {
-	cfg := env.Getenv("XDG_CONFIG_HOME")
-	if cfg == "" {
-		cfg = filepath.Join(home(env), ".config")
-	}
-	fish := filepath.Join(cfg, "fish")
+	fish := filepath.Join(configHome(env), "fish")
 	var found []string
 	for _, rel := range []string{
 		"conf.d/kube.fish", "functions/ks.fish", "functions/kube_switch.fish",

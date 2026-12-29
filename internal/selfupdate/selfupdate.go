@@ -8,6 +8,7 @@ package selfupdate
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
@@ -23,6 +24,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -63,7 +66,14 @@ type Release struct {
 // Latest finds the newest release and its archive for goos/goarch.
 func (s Source) Latest(ctx context.Context, goos, goarch string) (Release, error) {
 	base, want := strings.TrimSuffix(s.Base, "/"), ""
-	if base == "" {
+	switch {
+	case s.Base != "" && !strings.Contains(s.Base, "://"):
+		dir, err := filepath.Abs(s.Base)
+		if err != nil {
+			return Release{}, err
+		}
+		base = dir
+	case base == "":
 		tag, err := s.latestTag(ctx)
 		if err != nil {
 			return Release{}, err
@@ -231,8 +241,26 @@ func Newer(a, b string) (newer, ok bool) {
 	if prea == "" || preb == "" {
 		return prea == "" && preb != "", true
 	}
-	return prea > preb, true
+	return comparePre(prea, preb) > 0, true
 }
+
+var preParts = regexp.MustCompile(`[0-9]+|[^0-9]+`)
+
+// comparePre compares pre-release names with the numbers in them as numbers, so that rc10
+// comes after rc9.
+func comparePre(a, b string) int {
+	return slices.CompareFunc(preParts.FindAllString(a, -1), preParts.FindAllString(b, -1), func(x, y string) int {
+		if isDigit(x[0]) && isDigit(y[0]) {
+			x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")
+			if c := cmp.Compare(len(x), len(y)); c != 0 {
+				return c
+			}
+		}
+		return strings.Compare(x, y)
+	})
+}
+
+func isDigit(c byte) bool { return '0' <= c && c <= '9' }
 
 func parse(v string) (n [3]int, pre string, ok bool) {
 	v, _, _ = strings.Cut(strings.TrimPrefix(v, "v"), "+")

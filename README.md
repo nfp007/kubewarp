@@ -23,7 +23,8 @@ an arrow (needs a [font that has it](docs/install.md#prompt)), or nothing:
   credentials in it. [How it works](#share-clusters-with-your-team).
 - **Each terminal on its own:** switching in one window does not change the others.
 - **No accidents on a forgotten cluster:** a new terminal starts with no cluster selected,
-  and `oc` / `kubectl` refuse to run until you pick one.
+  and `oc` / `kubectl` refuse to run until you pick one. Only what you start from a shell with a
+  selected cluster, such as `tmux`, keeps that cluster.
 
 Works on Linux and macOS (amd64 and arm64) in fish, zsh and bash.
 

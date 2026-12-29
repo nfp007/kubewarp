@@ -229,7 +229,8 @@ For other Kubernetes clusters it only checks: their login is in the kubeconfig.
 If you follow shared lists, their changes are applied beside the check, before a login (see
 kubewarp sync on --help). It waits at most three seconds for them.
 
-Exit codes: 0 ok, 1 authentication failed, 2 cluster unreachable, 3 usage.`,
+Exit codes: 0 ok, 1 authentication failed, 2 cluster unreachable or its certificate not
+trusted, 3 wrong usage or unknown cluster.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			p, cfg, err := load(env)
@@ -393,7 +394,7 @@ Exit code 1: something that you need is missing or cannot be read.`,
 				fmt.Fprintf(w, "✗ config   no clusters in %s: run kubewarp import\n", p.ConfigFile())
 				fail = true
 			default:
-				fmt.Fprintf(w, "✓ config   %s (%d clusters)\n", p.ConfigFile(), len(cfg.Clusters))
+				fmt.Fprintf(w, "✓ config   %s (%s)\n", p.ConfigFile(), plural(len(cfg.Clusters), "cluster"))
 				for _, e := range configProblems(p) {
 					fmt.Fprintf(w, "✗ config   %s\n", clean.Text(e.Error()))
 					fail = true
@@ -428,7 +429,9 @@ Exit code 1: something that you need is missing or cannot be read.`,
 			for _, t := range setup.Detect(senv) {
 				st, err := setup.Status(t, setup.Options{})
 				if err != nil {
-					st = err.Error()
+					fmt.Fprintf(w, "✗ %-8s %s\n", t.Shell, err)
+					fail = true
+					continue
 				}
 				mark, how := "✓", ""
 				if st == setup.Missing {

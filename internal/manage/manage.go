@@ -224,7 +224,8 @@ func (s Store) Move(name string, delta int) error {
 
 // Rename renames the cluster: its kubeconfig file (a symlink is renamed, not its
 // target), its entry and its cached status. All under the lock: a sync in between would
-// find the cluster without its file.
+// find the cluster without its file. It refuses while a login of the cluster runs or a
+// symlink in the kube dir needs the file.
 func (s Store) Rename(oldName, newName string) error {
 	err := s.Locked(func(cfg *config.Config) error {
 		if err := s.CheckNewName(newName); err != nil {
@@ -232,6 +233,14 @@ func (s Store) Rename(oldName, newName string) error {
 		}
 		i, err := index(cfg, oldName)
 		if err != nil {
+			return err
+		}
+		unlock, err := s.LockLogins([]string{oldName, newName})
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if err := s.checkLinks(oldName); err != nil {
 			return err
 		}
 		from, to := s.Paths.KubeConfig(oldName), s.Paths.KubeConfig(newName)
@@ -309,11 +318,19 @@ func (s Store) CloneName(name string) string {
 
 // Delete removes the cluster: its entry, its kubeconfig file (only the file or symlink
 // config.<name> itself) and its cached status. A cluster of a shared list is noted there,
-// so that a sync does not bring it back.
+// so that a sync does not bring it back. It refuses in the same cases as Rename.
 func (s Store) Delete(name string) error {
-	err := s.Update(func(cfg *config.Config) error {
+	return s.Locked(func(cfg *config.Config) error {
 		i, err := index(cfg, name)
 		if err != nil {
+			return err
+		}
+		unlock, err := s.LockLogins([]string{name})
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if err := s.checkLinks(name); err != nil {
 			return err
 		}
 		cl := cfg.Clusters[i]
@@ -321,15 +338,14 @@ func (s Store) Delete(name string) error {
 			cfg.Sources[j].Deleted = append(cfg.Sources[j].Deleted, config.Deleted{ID: cl.ID, Name: name})
 		}
 		cfg.Clusters = slices.Delete(cfg.Clusters, i, i+1)
-		return nil
+		if err := cfg.Save(s.Paths.ConfigFile()); err != nil {
+			return err
+		}
+		if err := os.Remove(s.Paths.KubeConfig(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return status.Remove(s.Paths.StatusDir(), name)
 	})
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(s.Paths.KubeConfig(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return status.Remove(s.Paths.StatusDir(), name)
 }
 
 // Dangling reports whether the cluster's kubeconfig is a symlink whose target is missing.

@@ -3,6 +3,28 @@
 What is new for users. Versions before 0.9.0 were under Apache-2.0 and are no longer offered for
 download; `kubewarp update` brings you to the latest one.
 
+## 0.9.1 (2026-12-30)
+
+- **Security:** kubewarp asks before it runs a known login program (`aws`, `kubelogin`, ...) that a
+  kubeconfig uses in an unusual way, such as `aws` with another command, or for an Azure token for a
+  service other than AKS. With rare options, you are asked once.
+- Fixed: a background check no longer opens a browser for OpenShift clusters with an OIDC login.
+- Renaming or deleting a cluster is refused while its login runs, or while a symlink such as
+  `~/.kube/config` leads to its kubeconfig.
+- `kw new` keeps relative paths working when it copies a kubeconfig, and copies only the current
+  cluster. A template that was not filled in adds nothing; one with a mistake can be corrected.
+- `kubewarp setup` changes nothing if a line that marks its block in `.bashrc` or `.zshrc` is
+  missing; before, a later setup could delete your own lines. `--dry-run` shows only kubewarp's
+  lines, a symlinked fish file stays a link, and `--name` refuses `oc`, `kubectl` and `kubewarp`.
+- `uninstall.sh` stops before it removes anything if that block is not complete.
+- `--help` of `oc` and `kubectl` works anywhere without a cluster, bash and zsh complete several
+  names after `kw list`, and a shell started in another keeps your own `KUBECONFIG`.
+- Cluster lists: a file with more than one YAML document is refused instead of read in part, the
+  real reason for a refused name is shown, and the schema gives the same answer as kubewarp.
+- `kubewarp update` accepts a relative directory in `KUBEWARP_BASE_URL`, and the install script
+  refuses one that holds another version than `--version`.
+- Wrong options end with exit code 3, and the documentation was corrected in many places.
+
 ## 0.9.0 (2026-12-29)
 
 - **New licence:** GPL-3.0-or-later instead of Apache-2.0. For using kubewarp nothing changes.

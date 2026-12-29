@@ -34,7 +34,7 @@ func main() {
 	mkeys, _ := keymap.Build(keymap.MenuManage, nil)
 	// Stubs only make the legend complete; nothing is called while rendering.
 	ops := &menu.Ops{Login: func(context.Context, string) (string, string, bool) { return "", "", false }}
-	m := menu.New(rows, "prod", keys, ops).WithManager(&menu.Manager{}, mkeys, "kubewarp — manage")
+	m := menu.New(rows, "prod", keys, ops).WithManager(&menu.Manager{}, mkeys, menu.ManageTitle)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24}) // a classic terminal
 	fmt.Println(next.(menu.Model).Render())
 }

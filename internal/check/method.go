@@ -45,21 +45,21 @@ func Label(typ string, info kubeconfig.Info) string {
 // CanLogin reports whether kubewarp can start the login.
 func (m Method) CanLogin() bool { return m.Command != nil || m.Self }
 
-// flagValue returns the value of the first of flags in args (--flag v, --flag=v).
-func flagValue(args []string, flags ...string) string {
+// flagValue returns the value of flags in args (--flag v, --flag=v): the last one, which is
+// the one these programs use.
+func flagValue(args []string, flags ...string) (value string) {
 	for i, a := range args {
 		k, v, eq := strings.Cut(a, "=")
 		if !slices.Contains(flags, k) {
 			continue
 		}
 		if eq {
-			return v
-		}
-		if i+1 < len(args) {
-			return args[i+1]
+			value = v
+		} else if i+1 < len(args) {
+			value = args[i+1]
 		}
 	}
-	return ""
+	return value
 }
 
 func envValue(env []string, key string) string {
@@ -75,12 +75,18 @@ func hasFlag(args []string, flag string) bool {
 	return slices.ContainsFunc(args, func(a string) bool { return a == flag || strings.HasPrefix(a, flag+"=") })
 }
 
-// MethodOf recognises the login program of a kubeconfig. ok = false: none, or unknown.
+func isEKS(args []string) bool {
+	i := slices.Index(args, "eks")
+	return i >= 0 && i+1 < len(args) && args[i+1] == "get-token"
+}
+
+// MethodOf recognises the login program of a kubeconfig. ok = false: none, or unknown. It
+// says how that program logs in, not that it may be run: see Checker.NeedsConsent.
 func MethodOf(info kubeconfig.Info) (m Method, ok bool) {
 	args := info.ExecArgs
 	m = Method{Programs: []string{info.Exec}, Env: info.ExecEnv}
 	switch base := filepath.Base(info.Exec); {
-	case base == "aws" && slices.Contains(args, "get-token"), base == "aws-iam-authenticator":
+	case base == "aws" && isEKS(args), base == "aws-iam-authenticator":
 		m.Provider, m.Label = "AWS", "eks"
 		if base != "aws" {
 			m.Programs = append(m.Programs, "aws")
@@ -103,7 +109,7 @@ func MethodOf(info kubeconfig.Info) (m Method, ok bool) {
 		} else if a := flagValue(args, "--account"); a != "" && !strings.HasPrefix(a, "-") {
 			m.Command = append(m.Command, a)
 		}
-	case base == "kubectl" && len(args) > 0 && args[0] == "oidc-login",
+	case base == "kubectl" && slices.Contains(args, "oidc-login"),
 		base == "kubectl-oidc_login", base == "kubelogin" && hasFlag(args, "--oidc-issuer-url"):
 		m.Provider, m.Label, m.Self = "OIDC", "oidc", true
 		if base == "kubectl" {

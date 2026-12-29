@@ -202,7 +202,7 @@ func manageScreen() (string, error) {
 	}}
 	// A stub makes the key list complete; nothing is called while drawing.
 	ops := &menu.Ops{Login: func(context.Context, string) (string, string, bool) { return "", "", false }}
-	m := menu.New(rows, "prod", keys, ops).WithManager(mgr, mkeys, "kubewarp — manage")
+	m := menu.New(rows, "prod", keys, ops).WithManager(mgr, mkeys, menu.ManageTitle)
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 108, Height: 30})
 	return next.(menu.Model).Handle("e").Render(), nil
 }

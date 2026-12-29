@@ -30,8 +30,8 @@ type Options struct {
 	NonePath  string // placeholder kubeconfig for "no cluster selected"
 	StatusDir string // status cache; `oc login/logout` drops the selected cluster's entry
 	// Guard defines oc and kubectl functions that refuse to run while no cluster is
-	// selected (help, completion, `version --client` and an explicit --kubeconfig stay
-	// allowed).
+	// selected (help, also as --help or -h, completion, `version --client` and an
+	// explicit --kubeconfig stay allowed).
 	Guard bool
 	// Completion is kubewarp's own completion script for the shell (may be empty).
 	Completion string
@@ -68,9 +68,18 @@ end
     set -l bin $argv[1]
     set -l args $argv[2..-1]
     set -l explicit (string match -r -- '^--kubeconfig(=|$)' $args)
-    if test -z "$explicit"; and test -z "$KUBEWARP_CLUSTER"; and test "$KUBECONFIG" = %[2]s
+    set -l help
+    for a in $args
+        switch $a
+            case --
+                break
+            case -h --help
+                set help 1
+        end
+    end
+    if test -z "$explicit$help"; and test -z "$KUBEWARP_CLUSTER"; and test "$KUBECONFIG" = %[2]s
         switch "$args[1]"
-            case '' help completion __complete __completeNoDesc -h --help
+            case '' help completion __complete __completeNoDesc
             case version
                 if not string match -q -r -- '^--client(=|$)' $args
                     __kubewarp_refuse $bin
@@ -114,7 +123,7 @@ function %[1]s {
   [ -n "$__kw_code" ] && eval "$__kw_code"
   return $__kw_rc
 }
-if [ -z "${KUBEWARP_CLUSTER:-}" ]; then
+if [ -z "${KUBEWARP_CLUSTER+set}" ]; then
   export KUBECONFIG=%[2]s
 fi
 `, o.Fn, posixQuote(o.NonePath), sh)
@@ -126,8 +135,11 @@ fi
   if [ "$pos" -ge 2 ] && [ "${COMP_WORDS[1]}" = sync ]; then
     args=(sync "${COMP_WORDS[@]:2:$((pos - 2))}")
   else
-    [ "$pos" -gt 2 ] && return 0
-    [ "$pos" -eq 2 ] && case "${COMP_WORDS[1]}" in login|list|ls|clone) ;; *) return 0 ;; esac
+    case "$pos,${COMP_WORDS[1]}" in
+      1,*|2,login|2,clone) ;;
+      *,list|*,ls) args=(2) ;;
+      *) return 0 ;;
+    esac
   fi
   # No candidates (import, export, sync add): bash completes file names, see "-o default".
   # Not compgen -W: it would run code in the words.
@@ -154,7 +166,7 @@ complete -o default -F __kubewarp_complete_%[1]s %[1]s
     items=("${(@f)$(command kubewarp shell complete sync "${(@)words[3,CURRENT-1]}" --zsh 2>/dev/null)}")
   elif (( CURRENT == 2 )); then
     items=("${(@f)$(command kubewarp shell complete 1 --zsh 2>/dev/null)}")
-  elif (( CURRENT == 3 )) && [[ $words[2] == (login|list|ls|clone) ]]; then
+  elif [[ $words[2] == (list|ls) || ( $CURRENT == 3 && $words[2] == (login|clone) ) ]]; then
     items=("${(@f)$(command kubewarp shell complete 2 --zsh 2>/dev/null)}")
   fi
   (( ${#items} )) && _describe 'cluster' items
@@ -164,14 +176,17 @@ complete -o default -F __kubewarp_complete_%[1]s %[1]s
 		}
 		if o.Guard {
 			fmt.Fprintf(&b, `__kubewarp_guard() {
-  local bin=$1 explicit= a
+  local bin=$1 explicit= help= a
   shift
+  for a in "$@"; do
+    case "$a" in --) break ;; -h|--help) help=1 ;; esac
+  done
   for a in "$@"; do
     case "$a" in --kubeconfig|--kubeconfig=*) explicit=1 ;; esac
   done
-  if [ -z "$explicit" ] && [ -z "${KUBEWARP_CLUSTER:-}" ] && [ "${KUBECONFIG:-}" = %[2]s ]; then
+  if [ -z "$explicit$help" ] && [ -z "${KUBEWARP_CLUSTER:-}" ] && [ "${KUBECONFIG:-}" = %[2]s ]; then
     case "${1:-}" in
-      ''|help|completion|__complete|__completeNoDesc|-h|--help) ;;
+      ''|help|completion|__complete|__completeNoDesc) ;;
       version)
         case " $* " in *" --client "*|*" --client="*) ;; *) printf '%%s: no cluster selected; run %[1]s\n' "$bin" >&2; return 1 ;; esac ;;
       *) printf '%%s: no cluster selected; run %[1]s\n' "$bin" >&2; return 1 ;;

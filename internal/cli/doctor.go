@@ -76,7 +76,7 @@ func listHint(env Env, p paths.Paths, err error) string {
 	case teamsync.NeedsLogin(err):
 		return fmt.Sprintf("git needs your login: run %s sync in a terminal, where it can ask, or set up a credential helper or ssh key", fnName(env))
 	case errors.As(err, &unknown):
-		return "add the certificate authority to those of your system, or on Linux set SSL_CERT_FILE to a file with it"
+		return "add the certificate authority to those of your system, or set SSL_CERT_FILE to a file with it"
 	case deniedRE.MatchString(err.Error()):
 		return "ask who looks after the list; if its address or token is another one now, change it in " + tilde(env, p.ConfigFile())
 	case otherIDRE.MatchString(err.Error()):

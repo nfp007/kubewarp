@@ -59,6 +59,17 @@ Press `e` in the menu, or run `kw manage`:
 
 Creating or renaming never overwrites an existing file.
 
+Renaming and deleting are refused, and nothing changes, while
+
+- a login of the cluster is running, also in another terminal: finish or cancel it first
+- a symlink in `~/.kube`, such as `~/.kube/config`, points to its kubeconfig: remove or change it
+  first
+
+A new Kubernetes cluster can be a copy of another kubeconfig. Of a file with several clusters, only
+the current one is copied; [import](#migrate-from-one-large-kubeconfig) the file to get them all. Or
+fill in a template in your editor: without a change, or if the file cannot be used, no cluster is
+created.
+
 ## Clone a cluster
 
 Press `p`, or run `kw clone prod prod-2`. The menu asks for the new name and the login: log in

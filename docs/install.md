@@ -28,7 +28,8 @@ kubewarp runs on Linux and macOS, amd64 and arm64.
 
 You need only those your clusters and lists use. Setup and `kubewarp doctor` check the first
 three and print how to install what is missing; `kubewarp doctor` also says when a list needs
-`git` or `aws`. kubewarp needs nothing else; the install script uses `curl`, `tar` and `openssl`.
+`git` or `aws`. kubewarp needs nothing else. The install script needs `bash`, `curl`, `tar`,
+`openssl`, `awk`, `install`, `mktemp`, and `sha256sum` or `shasum`; most systems have them all.
 
 ## 1. Download
 
@@ -46,7 +47,7 @@ offers to set up your shell ([step 2](#2-set-up-your-shell)), unless that is don
 | `--version <tag>` | `KUBEWARP_VERSION` | latest release |
 | `--dir <path>` | `KUBEWARP_INSTALL_DIR` | `~/.local/bin` |
 | `--no-setup` | `KUBEWARP_NO_SETUP=1` | offer the shell setup |
-| — | `KUBEWARP_BASE_URL` | GitHub release downloads; another https address (signed like the original), or a local directory such as `dist/` from `mise run snapshot` (no signature needed) |
+| — | `KUBEWARP_BASE_URL` | GitHub release downloads; another https address (signed like the original), or a local directory such as `dist/` from `mise run snapshot` (no signature needed). It holds one release: `--version` does not choose one there, but the script stops if it is another. `kubewarp update` uses it too |
 
 Pass options through the pipe with `bash -s --`:
 
@@ -107,13 +108,18 @@ your `PATH` or your cluster list. If something is fine already, it says so and g
 The `PATH` entry is part of the same block and only takes effect when the directory is
 missing from `PATH`, so it is never added twice. The block only runs `kubewarp init <shell>` when kubewarp is installed, so upgrades
 need no new setup and a removed binary leaves the shell working. The rest of the rc file
-is kept byte for byte; a symlinked rc file stays a symlink.
+is kept byte for byte. A symlinked startup file, also the one for fish, stays a symlink, and
+the file it points at is written.
+
+If a startup file holds only a part of the block, for example because one of its markers was
+deleted, setup, `--remove` and `kubewarp uninstall` change nothing and name the line. Correct
+or delete the kubewarp lines there, then run the command again.
 
 ```sh
 kubewarp setup                    # the current shell
 kubewarp setup --shell fish       # another shell
 kubewarp setup --yes              # no questions, defaults (scripts); without a terminal nothing changes otherwise
-kubewarp setup --name k           # another function name than kw
+kubewarp setup --name k           # another function name than kw (not oc, kubectl or kubewarp)
 kubewarp setup --add-path         # add the directory to PATH without asking (=false: never)
 kubewarp setup --no-guard         # do not wrap oc and kubectl
 kubewarp setup --prompt arrow     # prompt style plain, arrow or none (no prompt question)
@@ -138,7 +144,7 @@ folder that it deletes). If that fails, it says why and what to do. Exit code 1:
 |---|---|
 | `kw` | the switch function |
 | completion | `kw <TAB>`: clusters (with API server), `none`, subcommands; `kubewarp <TAB>` |
-| guard | `oc` / `kubectl` refuse to run while no cluster is selected (help, completion, `version --client` and `--kubeconfig` stay allowed); `oc login` / `oc logout` drop the cached status |
+| guard | `oc` / `kubectl` refuse to run while no cluster is selected (help, also as `--help` or `-h`, completion, `version --client` and `--kubeconfig` stay allowed); `oc login` / `oc logout` drop the cached status |
 
 **Aliases.** An alias named like the switch function (`kw`) is removed when kubewarp loads;
 one defined later in your startup file hides it. An alias for `oc` or `kubectl`, such as
@@ -157,7 +163,7 @@ follow them.
 
 | File | Change | After `kubewarp setup --remove` |
 |---|---|---|
-| startup file of the shell you set up ([table above](#2-set-up-your-shell)) | fish: a file of its own; zsh and bash: one block between markers | file or block removed; in zsh and bash the empty line before the block stays |
+| startup file of the shell you set up ([table above](#2-set-up-your-shell)) | fish: a file of its own; zsh and bash: one block between markers | file or block removed; in zsh and bash the empty line before the block stays. If the fish file is a symlink, only the link is removed |
 | `~/.config/kubewarp/config.yaml` | the cluster list, only if you add clusters | kept |
 | `~/.kube/config.<name>` | new files for the clusters you add: of a shared list, without credentials, or picked from `~/.kube/config`, with their login. An existing file changes only if you add or replace its login that way. `~/.kube/config` is only read | kept |
 | `~/.local/state/kubewarp/none.kubeconfig` | an empty, read-only kubeconfig, selected while no cluster is | kept |
@@ -171,10 +177,18 @@ follow them.
 | the file in `SSL_CERT_FILE`, if it is set | certificate authorities for lists behind https, instead of those of the system |
 | `~/.kube/config.*` | setup and import: which clusters you have |
 | `~/.kube/config`, or the file you give to `kw import` | setup and import: which clusters are in it; never changed |
-| your fish prompt files, `~/.zshrc` | setup: warn about a cluster that would show twice, detect Powerlevel10k |
+| your fish configuration (`config.fish`, `conf.d/`, `functions/`), `~/.zshrc` | setup: warn about a cluster that would show twice, detect Powerlevel10k; fish: find functions of `ks`, the older shell tool that kubewarp replaces |
+| `~/.kube/.config_meta`, `.config_colors`, `.config_order` | setup and import, if you used `ks`: types, colours and order of its clusters |
 | `~/.claude.json` | the manage menu, if the file exists: which MCP servers use a cluster's kubeconfig (`in MCP`). Only server names and their `KUBECONFIG` are used; nothing of it is stored or sent |
 
-`kubewarp setup --dry-run` prints the changes and writes nothing.
+`kubewarp setup --dry-run` prints the lines it would write, or with `--remove` take out, not the
+rest of your startup file. It writes nothing.
+
+**Connection test.** If a cluster cannot be reached, or a login program fails, kubewarp asks
+`https://1.1.1.1` for an answer (a `HEAD` request without any data about you or your clusters), to
+tell "no network" from "cluster down". Where that address is blocked, every cluster that cannot be
+reached is shown as `network down`. Set another address as `diagnostics.probeURL` in
+`config.yaml` ([example](features.md#configuration-and-setup)).
 
 **Written later, while you use it:**
 
@@ -233,8 +247,8 @@ your terminal app:
 - then select the font in the terminal's settings and run `kubewarp setup --prompt arrow`
 
 **Not wrapped.** Powerlevel10k redraws its prompt itself; setup detects it in `.zshrc` and
-adds no hook. If your prompt already draws a kube segment (a call to `kubewarp prompt`, or
-the old `ks` prompt functions), setup says so: remove it, or the cluster shows twice.
+adds no hook. If your prompt already draws the cluster (a call to `kubewarp prompt`, or the
+prompt functions of the older tool `ks`), setup says so: remove it, or the cluster shows twice.
 
 **By hand.** `kubewarp prompt` prints the selected cluster in its colour and nothing (exit
 1) when none is selected; `--style arrow` draws the block, `--context` adds the context,
@@ -308,7 +322,8 @@ kubewarp uninstall --yes     # do not ask (scripts)
 ```
 
 If the binary is already gone or does not run, use the script. It does not ask, and removes
-the shell setup itself:
+the shell setup itself. If the kubewarp block in a startup file is not complete, it says where and
+removes nothing:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nfp007/kubewarp/main/scripts/uninstall.sh | bash

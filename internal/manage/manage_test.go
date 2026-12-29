@@ -3,6 +3,7 @@
 package manage
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nfp007/kubewarp/internal/config"
+	"github.com/nfp007/kubewarp/internal/flock"
 	"github.com/nfp007/kubewarp/internal/paths"
 	"github.com/nfp007/kubewarp/internal/status"
 	"github.com/nfp007/kubewarp/internal/testutil"
@@ -337,5 +339,69 @@ func TestNamesOfOneFile(t *testing.T) {
 	_ = os.Remove(two)
 	if err := s.CheckNewName("PROD"); err == nil {
 		t.Error("PROD is accepted beside prod without a file")
+	}
+}
+
+// oc writes the token to the path it started with: while a login runs, the file must
+// neither move nor go away.
+func TestRunningLoginBlocks(t *testing.T) {
+	s, _ := newStore(t, "prod", "stage")
+	for name, change := range map[string]func() error{
+		"rename":    func() error { return s.Rename("prod", "live") },
+		"rename to": func() error { return s.Rename("stage", "prod2") },
+		"delete":    func() error { return s.Delete("prod") },
+	} {
+		login := "prod"
+		if name == "rename to" { // a login that waits for a cluster of the new name
+			login = "prod2"
+		}
+		unlock, err := flock.Lock(context.Background(), s.Paths.LockFile("login", login))
+		if err != nil {
+			t.Fatal(err)
+		}
+		began := time.Now()
+		err = change()
+		if err == nil || !strings.Contains(err.Error(), "a login of "+login+" is running") || time.Since(began) > 3*time.Second {
+			t.Errorf("%s: %v after %s", name, err, time.Since(began))
+		}
+		unlock()
+		if got := names(t, s); got != "prod,stage" || !exists(s.Paths.KubeConfig("prod")) || !exists(s.Paths.KubeConfig("stage")) {
+			t.Fatalf("%s changed something: %s", name, got)
+		}
+	}
+	// Afterwards both work, and a login of another cluster does not matter.
+	unlock, err := flock.Lock(context.Background(), s.Paths.LockFile("login", "stage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := errors.Join(s.Rename("prod", "live"), s.Delete("live")); err != nil || names(t, s) != "stage" {
+		t.Errorf("%v, names %s", err, names(t, s))
+	}
+}
+
+// A symlink such as ~/.kube/config would lead nowhere: as in a sync, the cluster stays.
+func TestLinkedKubeconfigStays(t *testing.T) {
+	for _, link := range []string{"config", "config.other"} {
+		s, _ := newStore(t, "prod", "stage")
+		path := filepath.Join(s.Paths.KubeDir, link)
+		// Over a second link, with a relative target.
+		if err := errors.Join(os.Symlink("config.prod", filepath.Join(s.Paths.KubeDir, "between")), os.Symlink("between", path)); err != nil {
+			t.Fatal(err)
+		}
+		for name, err := range map[string]error{"rename": s.Rename("prod", "live"), "delete": s.Delete("prod")} {
+			if err == nil || !strings.Contains(err.Error(), path+" is a symlink to") {
+				t.Errorf("%s with %s: %v", name, link, err)
+			}
+		}
+		if _, err := os.Stat(path); err != nil || names(t, s) != "prod,stage" {
+			t.Fatalf("%s: %v, names %s", link, err, names(t, s))
+		}
+		if err := s.Rename("stage", "test"); err != nil {
+			t.Errorf("a cluster without a link: %v", err)
+		}
+		if err := errors.Join(os.Remove(path), s.Rename("prod", "live"), s.Delete("live")); err != nil {
+			t.Errorf("without the link: %v", err)
+		}
 	}
 }

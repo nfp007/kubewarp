@@ -4,10 +4,8 @@ package cli
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -178,14 +176,31 @@ func (a *asker) text(question, def string) string {
 
 var fnNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
-// validFnName reports whether name works as a function name in fish, bash and zsh.
-func validFnName(name string) bool { return fnNameRE.MatchString(name) }
+// ownPrograms cannot name the switch function: the guard defines functions for oc and
+// kubectl, and the integration calls kubewarp.
+var ownPrograms = []string{tools.OC, tools.Kubectl, "kubewarp"}
+
+// validFnName reports whether name works as the switch function in fish, bash and zsh.
+func validFnName(name string) bool {
+	return fnNameRE.MatchString(name) && !slices.Contains(ownPrograms, name)
+}
+
+// checkFnName is validFnName for --name, with the reason.
+func checkFnName(name string) error {
+	switch {
+	case slices.Contains(ownPrograms, name):
+		return usagef("invalid function name %q: %s is a program that kubewarp needs; use another name, such as %s", name, name, shell.DefaultFn)
+	case !validFnName(name):
+		return usagef("invalid function name %q (letters, digits, _ and -; not first: a digit or -)", name)
+	}
+	return nil
+}
 
 // keepInstalled keeps the installed name and guard setting unless flags set them.
 func keepInstalled(targets []setup.Target, f *setupFlags) {
 	for _, t := range targets {
 		if o, ok := setup.Installed(t); ok {
-			if !f.nameSet {
+			if !f.nameSet && validFnName(o.Name) { // older versions let oc and kubectl through
 				f.opts.Name = o.Name
 			}
 			if !f.guardSet {
@@ -278,8 +293,8 @@ func targetOptions(t setup.Target, o setup.Options) setup.Options {
 }
 
 func runSetup(ctx context.Context, env Env, f setupFlags) error {
-	if !validFnName(f.opts.Name) {
-		return usagef("invalid function name %q", f.opts.Name)
+	if err := checkFnName(f.opts.Name); err != nil {
+		return err
 	}
 	if f.promptSet && !slices.Contains(shell.PromptStyles, f.opts.Prompt) {
 		return usagef("invalid prompt style %q (%s)", f.opts.Prompt, strings.Join(shell.PromptStyles, ", "))
@@ -297,6 +312,13 @@ func runSetup(ctx context.Context, env Env, f setupFlags) error {
 	p, err := paths.FromEnv(env.Getenv)
 	if err != nil {
 		return err
+	}
+	// Before anything is asked or changed: a file that cannot be read, or whose kubewarp
+	// block is not complete.
+	for _, t := range targets {
+		if _, err := setup.Status(t, f.opts); err != nil {
+			return err
+		}
 	}
 	w := env.Stderr
 	a := &asker{env: env, yes: f.yes || f.dryRun, in: bufio.NewReader(env.Stdin)}
@@ -377,8 +399,7 @@ func removeSetup(env Env, a *asker, targets []setup.Target, f setupFlags) error 
 			continue
 		}
 		if f.dryRun {
-			fmt.Fprintf(w, "--- %s would contain:\n", file)
-			fmt.Fprint(w, setupPreview(t, f.opts, true))
+			fmt.Fprintf(w, "would remove from %s:\n%s", file, setup.Preview(t, f.opts, true))
 			continue
 		}
 		if err := setup.Apply(t, f.opts, true); err != nil {
@@ -391,14 +412,6 @@ func removeSetup(env Env, a *asker, targets []setup.Target, f setupFlags) error 
 		return exitError{ExitError}
 	}
 	return nil
-}
-
-func setupPreview(t setup.Target, o setup.Options, remove bool) string {
-	if t.Shell == "fish" {
-		return string(setup.Content(t, nil, o, remove))
-	}
-	old, _ := os.ReadFile(t.File)
-	return string(bytes.TrimPrefix(setup.Content(t, old, o, remove), old))
 }
 
 // needsSetup reports whether no detected shell has the integration yet.

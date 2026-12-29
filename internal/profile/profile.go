@@ -175,6 +175,15 @@ func Parse(data []byte) (*Profile, error) {
 	if head.Version == 2 {
 		return parseList(data)
 	}
+	if head.Version == 1 {
+		docs, err := documents(data)
+		if err == nil {
+			err = oneDocument(docs)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	var v1 struct {
 		Version  int `yaml:"version"`
 		Clusters []struct {

@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -255,21 +256,27 @@ func createCluster(ctx context.Context, env Env, p paths.Paths, store manage.Sto
 		fmt.Fprintf(out, "✓ created %s (%s)\n", menu.ColorStyle(nc.Color).Render(nc.Name), nc.Type)
 		return nil
 	case nc.CopyFrom != "":
-		data, err := os.ReadFile(expandHome(env, nc.CopyFrom))
+		part, others, err := partToCopy(expandHome(env, nc.CopyFrom))
 		if err != nil {
 			return err
 		}
-		if err := store.CreateFile(nc.Name, data); err != nil {
+		if err := store.CreateFile(nc.Name, part.Data); err != nil {
 			return err
 		}
 		undo = removeFile
+		if part.Missing != "" {
+			fmt.Fprintf(out, "! missing file %s\n", clean.Line(part.Missing))
+		}
+		if others {
+			fmt.Fprintf(out, "! only its current context %s was copied; for the others: kubewarp import <file>\n", clean.Line(part.Info.Context))
+		}
 	default:
 		if err := store.CreateFile(nc.Name, []byte(manage.Template)); err != nil {
 			return err
 		}
 		undo = removeFile
-		if err := runAttached(editorCmd(env, file), env.Stdin, out); err != nil {
-			return fmt.Errorf("editor: %w", err)
+		if err := fillIn(env, file, out); err != nil {
+			return err
 		}
 	}
 	if err := store.Add(cl); err != nil {
@@ -277,6 +284,59 @@ func createCluster(ctx context.Context, env Env, p paths.Paths, store manage.Sto
 	}
 	fmt.Fprintf(out, "✓ created %s (%s)\n", menu.ColorStyle(nc.Color).Render(nc.Name), nc.Type)
 	return nil
+}
+
+// partToCopy takes the cluster of the current context out of the kubeconfig at path, as an
+// import does: the files it names are still found from the kube dir. others tells whether
+// the kubeconfig has more clusters or logins.
+func partToCopy(path string) (part kubeconfig.Part, others bool, err error) {
+	parts, err := kubeconfig.Split(path)
+	if err != nil {
+		return part, false, err
+	}
+	if len(parts) == 1 {
+		part = parts[0]
+	} else if part, err = kubeconfig.Current(path); err != nil {
+		return part, false, err
+	}
+	if part.Problem != "" {
+		return part, false, fmt.Errorf("%s cannot be used: %s", path, part.Problem)
+	}
+	return part, len(parts) > 1, nil
+}
+
+// errNotFilledIn says that the user left the editor without changing the template.
+var errNotFilledIn = errors.New("nothing was filled in, so no cluster was created")
+
+// fillIn opens the template in the editor, again if the user wants to correct a mistake:
+// what they typed is removed if the cluster is not created.
+func fillIn(env Env, file string, out io.Writer) error {
+	for {
+		if err := runAttached(editorCmd(env, file), env.Stdin, out); err != nil {
+			return fmt.Errorf("editor: %w", err)
+		}
+		err := filledIn(file)
+		if err == nil || errors.Is(err, errNotFilledIn) {
+			return err
+		}
+		fmt.Fprintf(env.Stderr, "✗ the kubeconfig cannot be used: %s\n", clean.Line(err.Error()))
+		a := &asker{env: env, in: bufio.NewReader(env.Stdin)}
+		if again, _ := a.ask("Open the editor again to correct it?"); !again {
+			return fmt.Errorf("the kubeconfig cannot be used, so no cluster was created: %w", err)
+		}
+	}
+}
+
+// filledIn reports why the kubeconfig that the user edited is of no use as a cluster.
+func filledIn(file string) error {
+	data, err := os.ReadFile(file) //nolint:gosec // the new cluster's kubeconfig
+	if err == nil && strings.TrimSpace(string(data)) == strings.TrimSpace(manage.Template) {
+		return errNotFilledIn
+	}
+	if err == nil {
+		_, err = kubeconfig.Read(file)
+	}
+	return err
 }
 
 // manageMode says how the menu opens.
@@ -294,7 +354,7 @@ func withManage(env Env, p paths.Paths, cfg *config.Config, chk *check.Checker, 
 	for _, e := range errs {
 		fmt.Fprintln(env.Stderr, "kubewarp: warning:", e)
 	}
-	m = m.WithManager(newManager(env, p, newStore(p), chk), keys, "kube configs")
+	m = m.WithManager(newManager(env, p, newStore(p), chk), keys, menu.ManageTitle)
 	switch mode {
 	case openManage:
 		return m.ManageOnly()

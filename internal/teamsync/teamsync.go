@@ -25,7 +25,6 @@ import (
 
 	"github.com/nfp007/kubewarp/internal/clean"
 	"github.com/nfp007/kubewarp/internal/config"
-	"github.com/nfp007/kubewarp/internal/flock"
 	"github.com/nfp007/kubewarp/internal/fsutil"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/manage"
@@ -422,39 +421,14 @@ func (p *plan) touched() []string {
 	return slices.Compact(out)
 }
 
-// lockLogins makes sure that no login runs for a cluster whose file changes: oc writes the
-// token to the path it started with, which may be another cluster's afterwards. It does
-// not wait, as a login can take minutes.
+// lockLogins makes sure that no login runs for a cluster whose file changes, see
+// manage.Store.LockLogins.
 func (s Syncer) lockLogins(p *plan) (unlock func(), err error) {
-	var held []func()
-	var files []fs.FileInfo
-	unlock = func() {
-		for _, u := range held {
-			u()
-		}
+	unlock, err = s.Store.LockLogins(p.touched())
+	if running, ok := errors.AsType[*manage.LoginRunningError](err); ok {
+		return nil, fmt.Errorf("a login of %s is running: nothing was changed; sync again when it has ended", running.Name)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // one try
-	for _, name := range p.touched() {
-		file := s.Store.Paths.LockFile("login", name)
-		// On some file systems prod and Prod have one lock file.
-		if st, err := os.Stat(file); err == nil && slices.ContainsFunc(files, func(f fs.FileInfo) bool { return os.SameFile(f, st) }) {
-			continue
-		}
-		u, err := flock.Lock(ctx, file)
-		if err != nil {
-			unlock()
-			if errors.Is(err, flock.ErrTimeout) {
-				return nil, fmt.Errorf("a login of %s is running: nothing was changed; sync again when it has ended", name)
-			}
-			return nil, err
-		}
-		held = append(held, u)
-		if st, err := os.Stat(file); err == nil {
-			files = append(files, st)
-		}
-	}
-	return unlock, nil
+	return unlock, err
 }
 
 // parkedPrefix starts the names of files that are being renamed. It is no config.<name>,

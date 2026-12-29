@@ -130,7 +130,7 @@ func newManaged(t *testing.T, current string) (Model, *fakeStore) {
 		},
 		dangling: map[string]bool{},
 	}
-	m := New(slices.Clone(f.rows), current, keys, nil).WithManager(f.manager(), mkeys, "kube configs")
+	m := New(slices.Clone(f.rows), current, keys, nil).WithManager(f.manager(), mkeys, ManageTitle)
 	return m, f
 }
 
@@ -151,7 +151,7 @@ func TestManageScreen(t *testing.T) {
 	m = m.Handle("e")
 	out := strip(m)
 	for _, want := range []string{
-		" kube configs ", "[t] Test / login", "[n] New",
+		" kubewarp — manage ", "[t] Test / login", "[n] New",
 		"[k] Move up", "[q] Back (Esc)", "file:    ~/.kube/config.stage", "order:   2", "color:   yellow", "k8s",
 	} {
 		if !strings.Contains(out, want) {

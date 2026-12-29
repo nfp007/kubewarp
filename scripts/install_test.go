@@ -108,6 +108,12 @@ func TestInstallSources(t *testing.T) {
 	if out, got := (installer{dir: cwd}).run(t); got != "" || !strings.Contains(out, "download failed") {
 		t.Errorf("planted files were used:\n%s", out)
 	}
+	if out, got := (installer{base: rel, version: "v9.9.8"}).run(t); got != "" || !strings.Contains(out, "not v9.9.8") {
+		t.Errorf("another version in the directory:\n%s", out)
+	}
+	if out, got := (installer{base: rel, version: "latest"}).run(t); got != binary || strings.Contains(out, "install: latest") {
+		t.Errorf("directory without --version:\n%s", out)
+	}
 	if out, got := (installer{base: "http://example.com/x"}).run(t); got != "" || !strings.Contains(out, "must be an https address") {
 		t.Errorf("http:\n%s", out)
 	}
@@ -134,7 +140,8 @@ func TestInstallSignature(t *testing.T) {
 	refused("no openssl", "openssl is needed", installer{served: rel, key: key, hide: []string{"openssl"}})
 	refused("no key in the script", "not signed with", installer{served: rel, key: "not set"})
 	refused("another key", "not signed with", installer{served: rel, key: string(testutil.Sign(t, testutil.Release(t, "1.0.0", "x")))})
-	refused("files of another version", "another version", installer{served: rel, key: key, version: "v9.9.8"})
+	refused("files of another version", "not v9.9.8", installer{served: rel, key: key, version: "v9.9.8"})
+	refused("mirror with another version", "not v9.9.8", installer{served: rel, key: key, version: "v9.9.8", base: "https://mirror.example.com/kubewarp"})
 	write(t, filepath.Join(rel, "checksums.txt"), read(t, filepath.Join(rel, "checksums.txt"))+"\n", 0o600)
 	refused("changed checksums", "not signed with", installer{served: rel, key: key})
 }
@@ -187,8 +194,6 @@ func TestUninstallWithoutBinary(t *testing.T) {
 	}
 	fish := filepath.Join(home, ".config/fish/conf.d/kubewarp.fish")
 	write(t, fish, "x\n", 0o600)
-	broken := setup.BeginMarker + "\nexport KEEP=1\n"
-	write(t, filepath.Join(home, ".bash_login"), broken, 0o600)
 
 	out := run()
 	for name := range files {
@@ -206,11 +211,90 @@ func TestUninstallWithoutBinary(t *testing.T) {
 	if _, err := os.Stat(fish); err == nil {
 		t.Error("the fish file is still there")
 	}
-	if got := read(t, filepath.Join(home, ".bash_login")); got != broken || !strings.Contains(out, "not complete") {
-		t.Errorf("incomplete block: %q\n%s", got, out)
-	}
 	if out := run(); strings.Contains(out, "removed") {
 		t.Errorf("second run:\n%s", out)
+	}
+}
+
+// An incomplete block stops uninstall.sh before it removes anything, like kubewarp itself.
+func TestUninstallIncompleteBlock(t *testing.T) {
+	begin, end := setup.BeginMarker+"\n", setup.EndMarker+"\n"
+	for name, tt := range map[string][2]string{
+		"no end":     {"export A=1\n" + begin + "export KEEP=1\n", "line 2:"},
+		"no begin":   {end + "export KEEP=1\n", "line 1:"},
+		"reversed":   {end + "export KEEP=1\n" + begin, "line 1:"},
+		"two begins": {begin + "export KEEP=1\n" + begin + end, "line 3:"},
+		"two blocks": {begin + end + "export KEEP=1\n" + begin + end, "line 4:"},
+		"joined":     {begin + "x\n" + setup.EndMarker + " export KEEP=1\n", "line 3:"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			keep := map[string]string{
+				".bash_login":                       tt[0],
+				".zshrc":                            begin + "x\n" + end,
+				".local/bin/kubewarp":               "#!/bin/sh\n",
+				".config/kubewarp/keep":             "x",
+				".config/fish/conf.d/kubewarp.fish": "x\n",
+			}
+			for f, body := range keep {
+				write(t, filepath.Join(home, f), body, 0o700)
+			}
+			cmd := exec.Command(bash, "uninstall.sh", "--purge")
+			cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), ".bash_login: "+tt[1]) || !strings.Contains(string(out), "othing") {
+				t.Errorf("%v\n%s", err, out)
+			}
+			for f, body := range keep {
+				if got := read(t, filepath.Join(home, f)); got != body {
+					t.Errorf("%s: %q", f, got)
+				}
+			}
+		})
+	}
+}
+
+// Like kubewarp, uninstall.sh ignores XDG directories that are not absolute, and it
+// removes a symlinked fish file, not what it points at.
+func TestUninstallPaths(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	script, err := filepath.Abs("uninstall.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"rel/kubewarp/keep", "rel/fish/conf.d/kubewarp.fish"} {
+		write(t, filepath.Join(cwd, f), "x", 0o600)
+	}
+	for _, d := range []string{".config", ".cache", ".local/state"} {
+		write(t, filepath.Join(home, d, "kubewarp/x"), "x", 0o600)
+	}
+	write(t, filepath.Join(home, "dotfiles/kw.fish"), "mine\n", 0o600)
+	write(t, filepath.Join(home, ".config/fish/conf.d/other.fish"), "x", 0o600)
+	link := filepath.Join(home, ".config/fish/conf.d/kubewarp.fish")
+	if err := os.Symlink("../../../dotfiles/kw.fish", link); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bash, script, "--purge")
+	cmd.Dir = cwd
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "XDG_CONFIG_HOME=rel", "XDG_CACHE_HOME=rel", "XDG_STATE_HOME=./rel"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, f := range []string{"rel/kubewarp/keep", "rel/fish/conf.d/kubewarp.fish"} {
+		if _, err := os.Stat(filepath.Join(cwd, f)); err != nil {
+			t.Errorf("deleted %s", f)
+		}
+	}
+	for _, d := range []string{".config", ".cache", ".local/state"} {
+		if _, err := os.Stat(filepath.Join(home, d, "kubewarp")); err == nil {
+			t.Errorf("%s/kubewarp is still there", d)
+		}
+	}
+	if _, err := os.Lstat(link); err == nil {
+		t.Error("the fish link is still there")
+	}
+	if read(t, filepath.Join(home, "dotfiles/kw.fish")) != "mine\n" {
+		t.Error("the file behind the fish link changed")
 	}
 }
 

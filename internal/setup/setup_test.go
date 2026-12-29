@@ -264,3 +264,112 @@ func TestBashLoginFile(t *testing.T) {
 		t.Errorf("detected: %s", got)
 	}
 }
+
+// Markers that are not one complete pair: where the block ends is not known, so nothing
+// may be changed.
+func TestIncompleteBlock(t *testing.T) {
+	block := BeginMarker + "\nx\n" + EndMarker + "\n"
+	for name, tt := range map[string]struct {
+		content string
+		line    string
+	}{
+		"no end":           {"export A=1\n" + BeginMarker + "\nexport MINE=1\n", "line 2:"},
+		"no begin":         {"export A=1\n\n" + EndMarker + "\nexport MINE=1\n", "line 3:"},
+		"reversed":         {EndMarker + "\nexport MINE=1\n" + BeginMarker + "\n", "line 1:"},
+		"two begins":       {BeginMarker + "\nexport MINE=1\n" + block, "line 3:"},
+		"two ends":         {block + "export MINE=1\n" + EndMarker + "\n", "line 5:"},
+		"two blocks":       {block + "export MINE=1\n" + block, "line 5:"},
+		"not on its line":  {BeginMarker + "\nx\n" + EndMarker + " export MINE=1\n", "line 3:"},
+		"no final newline": {"export MINE=1\n" + BeginMarker, "line 2:"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tg := Target{Shell: "bash", File: filepath.Join(t.TempDir(), ".bashrc")}
+			if err := os.WriteFile(tg.File, []byte(tt.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, serr := Status(tg, Options{})
+			for what, err := range map[string]error{"status": serr, "setup": Apply(tg, Options{}, false), "remove": Apply(tg, Options{}, true)} {
+				if err == nil || !strings.Contains(err.Error(), tg.File) || !strings.Contains(err.Error(), tt.line) {
+					t.Errorf("%s: %v, want %s and %s", what, err, tg.File, tt.line)
+				}
+			}
+			if _, ok := Installed(tg); ok {
+				t.Error("counts as installed")
+			}
+			if got, _ := os.ReadFile(tg.File); string(got) != tt.content {
+				t.Errorf("changed:\n%s", got)
+			}
+		})
+	}
+	// Indented, or with Windows line ends, the pair is complete.
+	tg := Target{Shell: "bash"}
+	if got := Content(tg, []byte("a\n  "+BeginMarker+"\r\nx\r\n  "+EndMarker+"\r\nb\n"), Options{}, true); string(got) != "a\nb\n" {
+		t.Errorf("indented: %q", got)
+	}
+}
+
+// A login file on macOS with a broken block is not passed over by --remove.
+func TestDetectIncompleteLoginFile(t *testing.T) {
+	h := t.TempDir()
+	env := testEnv(t, map[string]string{"HOME": h}, "bash")
+	env.GOOS = "darwin"
+	for name, body := range map[string]string{".bash_profile": "", ".profile": BeginMarker + "\n"} {
+		if err := os.WriteFile(filepath.Join(h, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ts := Detect(env); len(ts) != 2 || ts[1].File != filepath.Join(h, ".profile") {
+		t.Errorf("detect: %+v", ts)
+	}
+}
+
+func TestFishSymlink(t *testing.T) {
+	for _, exists := range []bool{true, false} {
+		h := t.TempDir()
+		real, link := filepath.Join(h, "dotfiles", "kw.fish"), filepath.Join(h, "conf.d", "kubewarp.fish")
+		for _, f := range []string{real, link} {
+			if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if exists {
+			if err := os.WriteFile(real, []byte("old\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink("../dotfiles/kw.fish", link); err != nil {
+			t.Fatal(err)
+		}
+		tg := Target{Shell: "fish", File: link}
+		if err := Apply(tg, Options{}, false); err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatal("symlink replaced")
+		}
+		got, _ := os.ReadFile(real)
+		if string(got) != Snippet("fish", Options{}) {
+			t.Errorf("target: %q", got)
+		}
+		if fi, _ := os.Stat(real); exists && fi.Mode().Perm() != 0o600 {
+			t.Errorf("mode %v", fi.Mode().Perm())
+		}
+		// Removing takes the link; the file it points at is the user's.
+		if err := Apply(tg, Options{}, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(link); err == nil {
+			t.Error("link still there")
+		}
+		if after, err := os.ReadFile(real); err != nil || string(after) != string(got) {
+			t.Errorf("target after remove: %q %v", after, err)
+		}
+	}
+}
+
+func TestRelativeConfigHome(t *testing.T) {
+	env := testEnv(t, map[string]string{"HOME": "/h", "XDG_CONFIG_HOME": "rel"})
+	if got := File(env, "fish"); got != "/h/.config/fish/conf.d/kubewarp.fish" {
+		t.Errorf("relative XDG_CONFIG_HOME: %s", got)
+	}
+}

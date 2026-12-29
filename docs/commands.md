@@ -37,6 +37,10 @@ or `sync`; one that already has it can be selected only in the menu.
 
 Tab completes cluster names and commands.
 
+**In pipes and scripts, use `kubewarp` instead of `kw`:** `kubewarp list | grep prod`,
+`kubewarp list --names`. `kw` prints everything to the error output, because your shell runs what
+`kw` prints to the standard output; a pipe after `kw list` gets nothing.
+
 ## Options
 
 | Command | Options |
@@ -74,5 +78,5 @@ change what your terminal has selected.
 |---|---|
 | 0 | fine. `kw list`: also if clusters are expired or cannot be reached |
 | 1 | failed. `kw <name>` and `kw login`: not logged in; `kw sync`: a list could not be applied; `kw doctor`: something you need is missing or cannot be read; `kubewarp prompt`: no cluster is selected |
-| 2 | `kw <name>` and `kw login`: the cluster cannot be reached |
+| 2 | `kw <name>` and `kw login`: the cluster cannot be reached, or its certificate is not trusted |
 | 3 | wrong usage or unknown cluster |

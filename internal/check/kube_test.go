@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 	"github.com/nfp007/kubewarp/internal/status"
 	"github.com/nfp007/kubewarp/internal/testutil"
@@ -37,6 +38,9 @@ func TestMethodOf(t *testing.T) {
 		{"kubelogin", "get-token --oidc-issuer-url=https://id.example.com", "", "OIDC", "", true, false},
 		{"kubectl", "oidc-login get-token --oidc-issuer-url=https://id.example.com --grant-type=device-code", "", "OIDC", "", true, true},
 		{"kubectl-oidc_login", "get-token", "", "OIDC", "", true, false},
+		{"kubelogin", "get-token --login azurecli --login interactive", "", "Azure", "", true, false}, // the last one counts
+		{"kubectl", "--v=1 oidc-login get-token", "", "OIDC", "", true, false},
+		{"aws", "s3 cp x get-token", "", "", "", false, false},
 		{"other", "get-token", "", "", "", false, false},
 		{"", "", "", "", "", false, false},
 	} {
@@ -106,7 +110,7 @@ func TestCloudLogin(t *testing.T) {
 		"aws console": {aws, "Your session has expired. Please reauthenticate using 'aws login'." + execFailed, []string{"aws"}, "aws login --profile team profile=team"},
 		"aws keys":    {aws, "An error occurred (InvalidClientTokenId)" + execFailed, []string{"aws"}, ""},
 		"google":      {`{command: gke-gcloud-auth-plugin}`, "failed to retrieve access token" + execFailed, []string{"gke-gcloud-auth-plugin", "gcloud"}, "gcloud auth login"},
-		"azure":       {`{command: kubelogin, args: [get-token, --login, azurecli, --server-id, x]}`, "Please run 'az login'" + execFailed, []string{"kubelogin", "az"}, "az login"},
+		"azure":       {`{command: kubelogin, args: [get-token, --login, azurecli, --server-id, 6dae42f8-4368-4678-94ff-3960e28e3630]}`, "Please run 'az login'" + execFailed, []string{"kubelogin", "az"}, "az login"},
 	} {
 		f := newFixture(t, "oc", "kubectl")
 		cloud(t, f, "https://dev.example.com", tt.exec, tt.err, false, tt.programs...)
@@ -156,7 +160,7 @@ func TestCloudMissingProgramAndOffline(t *testing.T) {
 		t.Errorf("unknown program: %+v %v", e, err)
 	}
 	g := newFixture(t, "kubectl")
-	cloud(t, g, "https://dev.example.com", `{command: aws, args: [get-token]}`, "Could not connect to SSO"+execFailed, false, "aws")
+	cloud(t, g, "https://dev.example.com", `{command: aws, args: [eks, get-token]}`, "Could not connect to SSO"+execFailed, false, "aws")
 	g.online = false
 	if e, err := g.chk.Check(ctx, dev); err != nil || e.State != status.Unreachable {
 		t.Errorf("offline: %+v %v", e, err)
@@ -212,13 +216,43 @@ func TestSelfLogin(t *testing.T) {
 	}
 }
 
+// The same for OpenShift: oc would call the program too. A switch calls it, through oc.
+func TestSelfLoginOpenShift(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	f := newFixture(t, "kubectl", "oc")
+	f.chk.SystemRoots = poolOf(srv)
+	cloud(t, f, srv.URL, `{command: kubectl, args: [oidc-login, get-token, "--oidc-issuer-url=https://id.example.com"]}`, "", true, "kubectl-oidc_login")
+	bin := strings.TrimPrefix(f.chk.Environ[0], "PATH=")
+	oc := "#!/bin/sh\necho \"oc $*\" >>\"$FAKE_DIR/calls\"\n[ -f \"$FAKE_DIR/refuse\" ] && { echo refused >&2; exit 1; }\necho jane\n"
+	if err := os.WriteFile(filepath.Join(bin, "oc"), []byte(oc), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cl := config.Cluster{Name: "dev", Type: config.TypeOpenShift}
+	if e, err := f.chk.Check(ctx, cl); err != nil || e.State != status.Reachable || e.Detail != LoginNotChecked || calls(t, f) != "" {
+		t.Errorf("check: %+v %v, called %q", e, err, calls(t, f))
+	}
+	testutil.SetState(t, f.state, "refuse", "")
+	if out, err := f.chk.Login(ctx, cl, IO{Stderr: io.Discard}); err != nil || out.Code != CodeAuth || out.Entry.State != status.Expired {
+		t.Errorf("refused: %+v %v", out, err)
+	}
+	_ = os.Remove(filepath.Join(f.state, "refuse"))
+	if out, err := f.chk.Login(ctx, cl, IO{Stderr: io.Discard}); err != nil || out.Code != CodeOK || out.Entry.State != status.Valid {
+		t.Errorf("login: %+v %v", out, err)
+	}
+	if c := calls(t, f); c != "oc whoami\noc whoami\n" {
+		t.Errorf("called %q", c)
+	}
+}
+
 // Where the probe address is blocked, an answer of the cluster shows that the network
 // works: the failed login program means expired.
 func TestCloudBlockedProbeAddress(t *testing.T) {
 	srv := httptest.NewTLSServer(http.NotFoundHandler())
 	defer srv.Close()
 	f := newFixture(t, "kubectl")
-	cloud(t, f, srv.URL, `{command: aws, args: [get-token]}`, "Error loading SSO Token"+execFailed, false, "aws")
+	cloud(t, f, srv.URL, `{command: aws, args: [eks, get-token]}`, "Error loading SSO Token"+execFailed, false, "aws")
 	f.online = false
 	f.chk.SystemRoots = poolOf(srv)
 	if e, err := f.chk.Check(context.Background(), dev); err != nil || e.State != status.Expired {
