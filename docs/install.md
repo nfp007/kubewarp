@@ -6,7 +6,7 @@ kubewarp runs on Linux and macOS, amd64 and arm64.
 |---|---|
 | 1. [Download](#1-download) | the install script |
 | 2. [Set up your shell](#2-set-up-your-shell) | `~/.local/bin/kubewarp setup` (the script offers to start it) |
-| 3. Load it | the `exec` command setup prints, or open a new terminal |
+| 3. Open a new terminal | nothing; or restart the shell in this one with the `exec` command setup prints |
 | 4. Use it | `kw`; with no clusters yet: `kw import` or `kw new` |
 
 ### Required programs
@@ -73,7 +73,7 @@ checked and what it does:
 | 2. PATH | add kubewarp's directory? Only if `kubewarp` is not in `PATH` | yes |
 | 3. Prompt | how to show the selected cluster (not with Powerlevel10k) | plain, or the installed style |
 | 4. Startup file | – (writes it) | |
-| 5. Clusters | add the kubeconfigs found in `~/.kube`, pick from [`~/.kube/config`](../README.md#one-large-kubeconfig), load a file or a [shared cluster list](#shared-cluster-list), [follow a team list](#follow-a-list), or skip? Only if there are new clusters or the cluster list is empty | empty list: add those found, else skip; otherwise skip |
+| 5. Clusters | add the kubeconfigs found in `~/.kube`, pick from [`~/.kube/config`](../README.md#migrate-from-one-large-kubeconfig), load a file or a [shared cluster list](#shared-cluster-list), [follow a team list](#follow-a-list), or skip? Only if there are new clusters or the cluster list is empty | empty list: add those found, else skip; otherwise skip |
 | 6. Programs | – (shows what is missing and how to install it) | |
 
 `--yes` takes these defaults without asking. A re-run keeps the installed name, guard,
@@ -250,7 +250,7 @@ end
 
 ## Import from ~/.kube
 
-For one file with several clusters see [One large kubeconfig](../README.md#one-large-kubeconfig).
+For one file with several clusters see [Migrate from one large kubeconfig](../README.md#migrate-from-one-large-kubeconfig).
 
 `kw import` adds every `~/.kube/config.<name>` file that is not in the list yet. It names the
 files it skips:
