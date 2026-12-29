@@ -1,0 +1,46 @@
+<svg width="735" height="247" viewBox="0 0 735 247" xmlns="http://www.w3.org/2000/svg">
+<rect width="735" height="247" rx="8" fill="#1e1e2e"/>
+<circle cx="13.5" cy="12" r="5.5" fill="#ff5a54"/><circle cx="32.5" cy="12" r="5.5" fill="#e6bf29"/><circle cx="51.5" cy="12" r="5.5" fill="#52c12b"/>
+<g font-family="DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="14.00" fill="#c4c4c4">
+<text x="20.00" y="44.45" textLength="176.99" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">╭────────────────────</text>
+<text x="196.99" y="44.45" textLength="311.84" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> lab: server certificate not trusted </text>
+<text x="508.82" y="44.45" textLength="185.42" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">─────────────────────╮</text>
+<text x="20.00" y="60.83" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="28.43" y="60.83" textLength="657.38" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  API server · not trusted · until 2028-03-31                                 </text>
+<text x="685.81" y="60.83" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="77.21" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="28.43" y="77.21" textLength="657.38" lengthAdjust="spacingAndGlyphs" xml:space="preserve">    https://api.lab.example.com:6443                                          </text>
+<text x="685.81" y="77.21" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="93.59" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="28.43" y="93.59" textLength="657.38" lengthAdjust="spacingAndGlyphs" xml:space="preserve">    sha256  58:15:80:7C:1C:0F:9F:8F:72:CA:AB:58:3C:0A:55:71                   </text>
+<text x="685.81" y="93.59" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="109.97" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="28.43" y="109.97" textLength="657.38" lengthAdjust="spacingAndGlyphs" xml:space="preserve">            D1:AA:4E:19:2F:AF:0F:87:D8:63:65:49:D0:04:C7:8E                   </text>
+<text x="685.81" y="109.97" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="126.35" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="28.43" y="126.35" textLength="657.38" lengthAdjust="spacingAndGlyphs" xml:space="preserve">    issuer  CN=Example Internal CA,O=Example                                  </text>
+<text x="685.81" y="126.35" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="142.73" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="685.81" y="142.73" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="159.11" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<rect x="28.43" y="146.66" width="8.73" height="16.68" fill="#262626"/>
+<text x="36.86" y="159.11" textLength="648.96" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> trust these certificates                                                    </text>
+<text x="685.81" y="159.11" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="175.49" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<rect x="28.43" y="163.04" width="8.73" height="16.68" fill="#262626"/>
+<text x="36.86" y="175.49" textLength="648.96" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> allow insecure connections (no certificate check)                           </text>
+<text x="685.81" y="175.49" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="191.87" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<rect x="28.43" y="179.42" width="8.73" height="16.68" fill="#262626"/>
+<text x="28.43" y="191.87" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#d7005f" font-weight="bold">▌</text>
+<rect x="36.86" y="179.42" width="8.73" height="16.68" fill="#303030"/>
+<rect x="45.28" y="179.42" width="118.29" height="16.68" fill="#303030"/>
+<text x="45.28" y="191.87" textLength="117.99" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#e4e4e4">change nothing</text>
+<text x="685.81" y="191.87" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="208.25" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="45.28" y="208.25" textLength="185.42" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6">↵ confirm · Esc cancel</text>
+<text x="685.81" y="208.25" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="224.63" textLength="337.12" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">╰───────────────────────────────────────</text>
+<text x="357.12" y="224.63" textLength="337.12" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">───────────────────────────────────────╯</text>
+</g>
+</svg>

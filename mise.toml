@@ -75,7 +75,7 @@ depends = ["build"]
 run = "install -m 0755 bin/kubewarp ~/.local/bin/kubewarp"
 
 [tasks.screenshot]
-description = "Render docs/images/menu.svg from made-up clusters (no config, no cluster)"
+description = "Render all pictures in docs/images/*.svg from made-up clusters (no config, no cluster)"
 run = '''
 d=$(mktemp -d)
 go run ./scripts/screenshot > "$d/menu.ansi"
@@ -83,5 +83,6 @@ mkdir -p docs/images
 freeze "$d/menu.ansi" --language ansi --window --padding 20,30 --border.radius 8 \
   --background '#1e1e2e' --font.family "DejaVu Sans Mono, Menlo, Consolas, monospace" \
   -o docs/images/menu.svg < /dev/null
+go run ./scripts/docimages docs/images
 rm -rf "$d"
 '''

@@ -1,0 +1,60 @@
+<svg width="735" height="263" viewBox="0 0 735 263" xmlns="http://www.w3.org/2000/svg">
+<rect width="735" height="263" rx="8" fill="#1e1e2e"/>
+<circle cx="13.5" cy="12" r="5.5" fill="#ff5a54"/><circle cx="32.5" cy="12" r="5.5" fill="#e6bf29"/><circle cx="51.5" cy="12" r="5.5" fill="#52c12b"/>
+<g font-family="DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="14.00" fill="#c4c4c4">
+<text x="20.00" y="44.45" textLength="219.13" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">╭─────────────────────────</text>
+<text x="239.13" y="44.45" textLength="235.98" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> Import from ~/.kube/config </text>
+<text x="475.11" y="44.45" textLength="219.13" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">─────────────────────────╮</text>
+<text x="20.00" y="60.83" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="28.43" y="60.83" textLength="657.38" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  Each picked cluster gets its own kubeconfig. ~/.kube/config stays as it is. </text>
+<text x="685.81" y="60.83" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="77.21" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="685.81" y="77.21" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="93.59" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<rect x="28.43" y="81.14" width="8.73" height="16.68" fill="#262626"/>
+<text x="28.43" y="93.59" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#d7005f" font-weight="bold">▌</text>
+<rect x="36.86" y="81.14" width="42.44" height="16.68" fill="#303030"/>
+<text x="36.86" y="93.59" textLength="42.14" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#e4e4e4"> [x] </text>
+<rect x="79.00" y="81.14" width="472.27" height="16.68" fill="#303030"/>
+<text x="79.00" y="93.59" textLength="471.97" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#0087ff" font-weight="bold">dev    api.dev.example.com:6443  alice-dev  (2 contexts)</text>
+<text x="685.81" y="93.59" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="109.97" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<rect x="28.43" y="97.52" width="8.73" height="16.68" fill="#262626"/>
+<text x="36.86" y="109.97" textLength="42.14" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [x] </text>
+<text x="79.00" y="109.97" textLength="387.69" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#0087ff" font-weight="bold">stage  api.stage.example.com:6443  alice-stage</text>
+<text x="685.81" y="109.97" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="126.35" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<rect x="28.43" y="113.90" width="8.73" height="16.68" fill="#262626"/>
+<text x="36.86" y="126.35" textLength="42.14" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [ ] </text>
+<text x="79.00" y="126.35" textLength="581.53" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#0087ff" font-weight="bold">prod   you have this server as production · api.prod.example.com:6443</text>
+<text x="685.81" y="126.35" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="142.73" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<rect x="28.43" y="130.28" width="8.73" height="16.68" fill="#262626"/>
+<text x="36.86" y="142.73" textLength="42.14" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [x] </text>
+<text x="79.00" y="142.73" textLength="556.25" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#0087ff" font-weight="bold">shop   shop.example.com  alice-shop  (runs gke-gcloud-auth-plugin)</text>
+<text x="685.81" y="142.73" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="159.11" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<rect x="28.43" y="146.66" width="8.73" height="16.68" fill="#262626"/>
+<text x="36.86" y="159.11" textLength="42.14" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [ ] </text>
+<text x="79.00" y="159.11" textLength="412.97" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#0087ff" font-weight="bold">lab    no login · lab.example.com:6443  alice-lab</text>
+<text x="685.81" y="159.11" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="175.49" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<rect x="28.43" y="163.04" width="8.73" height="16.68" fill="#262626"/>
+<text x="36.86" y="175.49" textLength="42.14" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [ ] </text>
+<text x="79.00" y="175.49" textLength="480.40" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#0087ff" font-weight="bold">old    not https · http://old.example.com:8080  alice-old</text>
+<text x="685.81" y="175.49" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="191.87" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<rect x="28.43" y="179.42" width="8.73" height="16.68" fill="#262626"/>
+<text x="36.86" y="191.87" textLength="42.14" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [ ] </text>
+<text x="79.00" y="191.87" textLength="387.69" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6">gone   ✗ its cluster &#34;gone&#34; is not in the file</text>
+<text x="685.81" y="191.87" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="208.25" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="45.28" y="208.25" textLength="109.56" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6">3 of 7 picked</text>
+<text x="685.81" y="208.25" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="224.63" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="45.28" y="224.63" textLength="522.54" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6">Space tick · a all/none · e edit name · ↵ confirm · Esc cancel</text>
+<text x="685.81" y="224.63" textLength="8.43" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">│</text>
+<text x="20.00" y="241.01" textLength="337.12" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">╰───────────────────────────────────────</text>
+<text x="357.12" y="241.01" textLength="337.12" lengthAdjust="spacingAndGlyphs" xml:space="preserve" fill="#585858">───────────────────────────────────────╯</text>
+</g>
+</svg>

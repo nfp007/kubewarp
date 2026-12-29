@@ -15,7 +15,7 @@ mise run e2e        # kw sync against a real web server, see below
 mise run lint
 mise run snapshot   # local release build into dist/
 mise run release-test # the same, signed with a throwaway key, as in CI
-mise run screenshot # docs/images/menu.svg from made-up clusters
+mise run screenshot # all docs/images/*.svg from made-up clusters
 ```
 
 `lefthook install` once per clone adds the pre-commit checks.

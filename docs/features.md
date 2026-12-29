@@ -69,7 +69,7 @@ warns at the top when a needed tool is missing.
 ## Sharing clusters with a team
 
 The cluster list is managed in one place, and everyone in the team follows it. How to set it up:
-[Share clusters with your team](../README.md#share-clusters-with-your-team).
+[Share clusters with your team](teams.md).
 
 | Feature | What you get | Status |
 |---|---|---|
