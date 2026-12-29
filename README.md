@@ -23,15 +23,6 @@ clusters, and kubewarp keeps everyone's menu up to date.
 
 Works on Linux and macOS (amd64 and arm64) in fish, zsh and bash.
 
-**For teams, two commands:**
-
-```sh
-kw export clusters.yaml                                # you: write the list, then push it to Git
-kw sync add git@git.example.com:team/clusters.git      # everyone else: once
-```
-
-Your own clusters are never touched, and names and colours you chose stay. [Set it up](#share-clusters-with-your-team).
-
 > Early development: things can still change between releases.
 
 **Contents:** [Install](#install) · [First steps](#first-steps) · [The menu](#the-menu) ·
@@ -55,22 +46,44 @@ or again later:
 ~/.local/bin/kubewarp setup
 ```
 
-**3. Load it.** Run the `exec` command setup prints, or open a new terminal.
+**3. Open a new terminal.** The `kw` command works only in terminals opened after the setup. To
+keep using the current one, restart its shell with `exec fish`, `exec zsh` or `exec bash`,
+whichever you use; setup prints the right one at the end.
 
 **4. Use it.** Run `kw` to pick a cluster. None there yet? See [First steps](#first-steps).
 
+### For teams
+
+Once kubewarp is installed, two commands give everyone the same clusters:
+
+```sh
+kw export clusters.yaml                                # you: write the list, then push it to Git
+kw sync add git@git.example.com:team/clusters.git      # everyone else: once
+```
+
+Your own clusters are never touched, and names and colours you chose stay.
+[More about team lists](#share-clusters-with-your-team).
+
 ### What setup does
 
-Setup goes through six steps. Each shows what it checked and what it does about it.
+Setup goes through six steps and shows the result of each. It asks before it adds anything to
+your `PATH` or your cluster list. If something is fine already, it says so and goes on.
 
-| Step | Checks | Then |
+| Step | What it looks at | What it does |
 |---|---|---|
-| 1. Shell | which shell you use, and whether it is set up | nothing yet |
-| 2. PATH | whether your shell finds `kubewarp` | asks to add its directory if it does not |
-| 3. Prompt | whether your prompt shows the selected cluster | asks how to show it |
-| 4. Startup file | whether your shell loads kubewarp | writes the file |
-| 5. Clusters | your cluster list and `~/.kube` | if it finds new clusters or the list is empty, asks: add the kubeconfigs it found, pick from [`~/.kube/config`](#one-large-kubeconfig), load a file, [follow a team list](#share-clusters-with-your-team), or skip |
-| 6. Programs | `oc`, `kubectl`, and login programs your clusters use | tells you how to install what is missing |
+| 1. Shell | Do you use fish, zsh or bash? Is kubewarp set up there already? | Only shows the answer. The next steps apply to this shell |
+| 2. PATH | Can you start `kubewarp` by its name, without typing the whole path? | If not, asks "Add it?". With yes, step 4 adds kubewarp's folder (normally `~/.local/bin`) to your `PATH` |
+| 3. Prompt | Does the line where you type commands show which cluster is selected? | Shows samples and lets you choose: plain text (`⎈ prod`), a coloured arrow, or nothing |
+| 4. Startup file | Does your shell load kubewarp in every new terminal? | If not, writes a few lines to your shell's startup file (listed below), with your answers from steps 2 and 3. From then on `kw` works in new terminals |
+| 5. Clusters | Which clusters are in kubewarp's list? Are there others in `~/.kube`? | If there are new ones, or your list is empty, asks where to get clusters from (see below). You can skip this and add them later |
+| 6. Programs | Are `oc`, `kubectl` and the login programs of your clusters installed? | Shows how to install what is missing. It installs nothing itself |
+
+**Choices in step 5.** The first two appear only if setup finds something there:
+
+- add the `~/.kube/config.<name>` files it found; the files are not changed
+- pick clusters from [one large `~/.kube/config`](#migrate-from-one-large-kubeconfig)
+- load a kubeconfig or a cluster list from a file or https address, once
+- [follow a team list](#share-clusters-with-your-team), which then keeps its clusters up to date
 
 **Files setup touches:** only these, all in your home directory and without `sudo`.
 
@@ -97,7 +110,7 @@ after the dot is the name in the menu: `~/.kube/config.prod` becomes `prod`.
 | You have | Do this |
 |---|---|
 | files named `~/.kube/config.<name>` | `kw import` (setup offers it too) |
-| one `~/.kube/config`, also with many clusters | `kw import ~/.kube/config` ([how](#one-large-kubeconfig)) |
+| one `~/.kube/config`, also with many clusters | `kw import ~/.kube/config` ([how](#migrate-from-one-large-kubeconfig)) |
 | a cluster list from your team | `kw sync add <address>` ([how](#share-clusters-with-your-team)), or once: `kw import <file or https address>` |
 | an OpenShift cluster, no file yet | `kw new`: enter the API URL and log in through the browser |
 
@@ -148,7 +161,7 @@ A search does not limit it.
 | `kw clone <name> <new name>` | [copy a cluster](#clone-a-cluster) as one of your own (`--with-login` copies its token too) |
 | `kw manage` | clone, rename, recolour, reorder, edit or delete clusters |
 | `kw import` | add new `~/.kube/config.<name>` files |
-| `kw import <kubeconfig>` | add the cluster of a kubeconfig, or pick from a [large one](#one-large-kubeconfig) |
+| `kw import <kubeconfig>` | add the cluster of a kubeconfig, or [migrate from a large one](#migrate-from-one-large-kubeconfig) |
 | `kw export <file> [name]...` | write a [cluster list](#shared-cluster-list) for your team |
 | `kw import <file or https address>` | add the clusters of a [shared list](#shared-cluster-list) |
 | `kw sync` | apply the changes of the [lists you follow](#keep-in-sync-with-a-list) (`--dry-run` only shows them) |
@@ -224,9 +237,10 @@ separately (preselected) or copy it.
   login is copied always: it only names the program and holds no secret. For others add the login
   to the kubeconfig (`e`).
 
-### One large kubeconfig
+### Migrate from one large kubeconfig
 
-Many people have one `~/.kube/config` with everything in it. kubewarp splits it:
+Many people have one `~/.kube/config` with all their clusters in it. kubewarp splits it into one
+file per cluster:
 
 ```sh
 kw import ~/.kube/config
