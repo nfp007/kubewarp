@@ -31,7 +31,7 @@ a backend service plus a UI client.
    | `internal/keymap` | named actions → keys |
    | `internal/shell` | shell integration code |
    | `internal/setup` | shell startup files |
-   | `internal/selfupdate` | finding and verifying releases |
+   | `internal/selfupdate` | finding and verifying releases, state of the daily look |
    | `internal/clean`, `internal/palette` | safe text, colours |
    | `internal/flock`, `internal/fsutil`, `internal/paths` | locks, atomic writes, file locations |
    | `internal/menu` | menu front end |
@@ -41,7 +41,8 @@ a backend service plus a UI client.
 3. **No daemon.** Processes share state through files in the cache directory: one status
    file per cluster, written atomically, with a file lock per cluster for checks and
    logins. The MCP proxy runs for as long as the AI client keeps it running and can refresh
-   status while it does; nothing has to be installed as a service.
+   status while it does; nothing has to be installed as a service. The
+   daily look for a new version is a process that ends by itself (ADR 0006).
 
 ## Alternatives considered
 

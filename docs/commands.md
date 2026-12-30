@@ -27,6 +27,7 @@ one command.
 | `kw setup` | set up your shell, the prompt and the clusters |
 | `kw doctor` | check your setup, the programs you need and the lists you follow |
 | `kw update` | update kubewarp |
+| `kw update notify\|auto\|off` | what happens [when there is a new version](install.md#update): say so, install it, or never look |
 | `kw uninstall` | remove kubewarp |
 | `kw version` | show the version; with `--help` also the licence |
 | `kw help` | list all commands |

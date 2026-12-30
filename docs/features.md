@@ -51,7 +51,7 @@ warns at the top when a needed tool is missing.
 
 | Feature | What you get | Status |
 |---|---|---|
-| `kubewarp doctor` | Checks config, `oc`, `kubectl`, the login programs your kubeconfigs name (such as `aws`, `gke-gcloud-auth-plugin`, `kubelogin`), `tsh` (with Teleport diagnosis), the shared lists you follow (readable, autosync, clashes, last error) and the shell integration; says how to fix or install what is missing. Changes nothing and never shows a login in an address. | done |
+| `kubewarp doctor` | Checks config, `oc`, `kubectl`, the login programs your kubeconfigs name (such as `aws`, `gke-gcloud-auth-plugin`, `kubelogin`), `tsh` (with Teleport diagnosis), the shared lists you follow (readable, autosync, clashes, last error), updates and the shell integration; says how to fix or install what is missing. Changes nothing and never shows a login in an address. | done |
 
 ## Managing clusters
 
@@ -122,6 +122,8 @@ sources:                      # the shared lists you follow (kw sync add)
     branch: main              # Git, as path; for S3: profile, endpoint
     path: clusters.yaml
     mode: notify              # instead of sync.mode, for this list
+update:
+  mode: notify                # notify, auto, off; new versions (kubewarp update notify|auto|off)
 ```
 
 Switch menu actions (`keys.switch`): `up`, `down`, `switch`, `none`, `search`, `quit`,
@@ -137,7 +139,7 @@ arrow keys navigate.
 | Config file | `~/.config/kubewarp/config.yaml` for clusters and preferences; versioned schema. | done (clusters, keys) |
 | Key bindings | Every menu action can be bound to your own keys. A key you have given to another action stays there when a new version uses it by default (`p`, clone); the new action then has no key until you give it one. | done (switch and manage menus) |
 | Config check | `kubewarp config check` (also run by `doctor`): unknown keys, invalid values, missing kubeconfigs, unknown key actions. Normal loading ignores unknown keys so an older kubewarp reads a newer config. | done |
-| Setup | The install script offers it; `kubewarp setup` sets up the shell it is run from (fish, zsh, bash). Six steps (shell, `PATH`, prompt, startup file, clusters, programs), each showing what was checked and what is done. At most three questions: add the install directory to `PATH` (only if missing), prompt style, where the clusters come from: kubeconfigs, a file, or a team list to follow (only if there are new ones or the list is empty). Safe to re-run; `--shell` for another shell, `--name` for another command name than `kw`, `--yes` for scripts, `--remove` to undo in every shell. MCP registration follows with the MCP phase. | done (shells) |
+| Setup | The install script offers it; `kubewarp setup` sets up the shell it is run from (fish, zsh, bash). Seven steps (shell, `PATH`, prompt, startup file, clusters, programs, updates), each showing what was checked and what is done. At most four questions: add the install directory to `PATH` (only if missing), prompt style, where the clusters come from: kubeconfigs, a file, or a team list to follow (only if there are new ones or the list is empty), what to do about new versions. Safe to re-run; `--shell` for another shell, `--name` for another command name than `kw`, `--yes` for scripts, `--remove` to undo in every shell. MCP registration follows with the MCP phase. | done (shells) |
 | Profiles | `kubewarp setup --profile <file or https address>` sets up the shell and adds the clusters of a team's list once. To keep them up to date, follow the list instead: in the setup, or with `kw sync add`. Shared settings are planned. | done (cluster list) |
 | Shells | fish, bash, zsh via `kubewarp init <shell> [--name kw]`. | done (menu verified in fish and bash; all three shells by automated end-to-end tests) |
 | Completions | `kw <TAB>`: clusters with API server, `none`, subcommands; cluster names after `login`/`list`/`clone`, file names after `import`/`export`/`sync add`, commands, lists and archived names after `sync`. `kubewarp <TAB>`: all commands and flags. fish, bash, zsh. | done |
@@ -146,7 +148,8 @@ arrow keys navigate.
 
 | Feature | What you get | Status |
 |---|---|---|
-| Update notice | One line when a newer release exists; checked at most daily, never slows you down. | planned |
+| Update notice | One line in the menu and after `kw list` when a newer release exists. Looked for at most once a day, in the background, only in a terminal, never in CI. `kubewarp update off` stops it. | done |
+| Automatic update | `kubewarp update auto`, or the setup: new releases are installed in the background, with the checks of `kubewarp update`, and the next command says so. Never a pre-release or an older version. Where kubewarp cannot replace its own file (package manager, symlink, no permission), you get the notice instead. `kubewarp doctor` says why. | done |
 | `kubewarp update` | Download the latest release, verify its signature and checksum and replace the binary; `--check` only looks. Points to `mise upgrade` for mise installs. | done |
 | `kubewarp uninstall` | Shows what will be removed and asks; removes the shell setup from every shell and the binary; `--purge` also config, cache and state with the archive. Kubeconfigs are never touched. | done |
 | Install script | `scripts/install.sh`: download, signature and checksum check, install to `~/.local/bin`. | done |

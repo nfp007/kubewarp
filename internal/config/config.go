@@ -4,6 +4,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -108,6 +109,21 @@ type Sync struct {
 	Mode string `yaml:"mode,omitempty"` // empty: on
 }
 
+// Update modes: what kubewarp does when it finds a newer version of itself.
+const (
+	UpdateNotify = "notify" // says so
+	UpdateAuto   = "auto"   // installs it
+	UpdateOff    = "off"    // it does not look for one
+)
+
+// UpdateModes lists the valid modes, the default first.
+var UpdateModes = []string{UpdateNotify, UpdateAuto, UpdateOff}
+
+// Update holds the setting for new versions of kubewarp.
+type Update struct {
+	Mode string `yaml:"mode,omitempty"` // empty: notify
+}
+
 // Source is a shared cluster list that this setup follows.
 type Source struct {
 	ID   string `yaml:"id"`             // the ID in the list itself
@@ -161,6 +177,9 @@ func (c *Config) ModeOf(src Source) string {
 	return SyncOn
 }
 
+// UpdateMode returns what kubewarp does about new versions.
+func (c *Config) UpdateMode() string { return cmp.Or(c.Update.Mode, UpdateNotify) }
+
 // FindSource returns the index of the list with the ID id, -1 if there is none.
 func (c *Config) FindSource(id string) int {
 	return slices.IndexFunc(c.Sources, func(s Source) bool { return s.ID == id })
@@ -195,6 +214,7 @@ type Config struct {
 	Diagnostics Diagnostics `yaml:"diagnostics,omitempty"`
 	Sync        Sync        `yaml:"sync,omitempty"`
 	Sources     []Source    `yaml:"sources,omitempty"`
+	Update      Update      `yaml:"update,omitempty"`
 }
 
 // Diagnostics configures how unreachable clusters are explained.
@@ -302,15 +322,16 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("cluster %q: invalid color %q (one of %v)", cl.Name, cl.Color, Colors))
 		}
 	}
-	mode := func(where, m string) {
-		if m != "" && !slices.Contains(SyncModes, m) {
-			errs = append(errs, fmt.Errorf("%s: invalid mode %q (one of %v)", where, m, SyncModes))
+	mode := func(where, m string, modes []string) {
+		if m != "" && !slices.Contains(modes, m) {
+			errs = append(errs, fmt.Errorf("%s: invalid mode %q (one of %v)", where, m, modes))
 		}
 	}
-	mode("sync", c.Sync.Mode)
+	mode("sync", c.Sync.Mode, SyncModes)
+	mode("update", c.Update.Mode, UpdateModes)
 	for i, s := range c.Sources {
 		where := fmt.Sprintf("sources[%d]", i)
-		mode(where, s.Mode)
+		mode(where, s.Mode, SyncModes)
 		switch {
 		case !ValidID(s.ID):
 			errs = append(errs, fmt.Errorf("%s: invalid id %q", where, s.ID))

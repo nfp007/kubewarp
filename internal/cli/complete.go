@@ -8,12 +8,13 @@ import (
 	"strings"
 
 	"github.com/nfp007/kubewarp/internal/clean"
+	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/kubeconfig"
 )
 
 // complete prints the candidates of the kw function's first or second argument, one per
 // line: "word\tdescription" (fish, bash) or "word:description" (zsh). The arguments of
-// kw sync are completed with "sync" and the words after it.
+// kw sync are completed with "sync" and the words after it, that of kw update with "update".
 func complete(env Env, args []string) error {
 	pos, zsh := "1", false
 	var after []string
@@ -37,11 +38,20 @@ func complete(env Env, args []string) error {
 		return err
 	}
 	var lines [][2]string
+	isUpdate := pos == "update"
+	if isUpdate {
+		lines = [][2]string{
+			{config.UpdateNotify, "say when there is a new version"},
+			{config.UpdateAuto, "install new versions"},
+			{config.UpdateOff, "never look for new versions"},
+			{"--check", "only look now"},
+		}
+	}
 	if isSync {
 		lines = syncWords(p, cfg, after)
 	}
 	for _, cl := range cfg.Clusters {
-		if isSync {
+		if isSync || isUpdate {
 			break
 		}
 		desc := cl.Type
@@ -78,7 +88,7 @@ var ksSubcommandHelp = [][2]string{
 	{"setup", "set up your shell"},
 	{"manage", "add, clone, rename, recolour, reorder, delete clusters"},
 	{"new", "create a cluster"},
-	{"update", "update kubewarp"},
+	{"update", "update kubewarp; notify, auto, off: what happens with new versions"},
 	{"uninstall", "remove kubewarp"},
 	{"version", "show the version"},
 	{"help", "show all commands"},

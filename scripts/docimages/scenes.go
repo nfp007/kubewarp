@@ -224,9 +224,9 @@ func setupSteps() (string, error) {
 		return "", err
 	}
 	step := func(n int) string {
-		_, s, _ := strings.Cut(out, fmt.Sprintf("[%d/6]", n))
-		s, _, _ = strings.Cut(s, fmt.Sprintf("\n[%d/6]", n+1))
-		return fmt.Sprintf("[%d/6]", n) + s
+		_, s, _ := strings.Cut(out, fmt.Sprintf("[%d/7]", n))
+		s, _, _ = strings.Cut(s, fmt.Sprintf("\n[%d/7]", n+1))
+		return fmt.Sprintf("[%d/7]", n) + s
 	}
 	clusters, _, ok := strings.Cut(step(5), "  action  choose where your clusters come from:\n          1) pick")
 	if !ok {

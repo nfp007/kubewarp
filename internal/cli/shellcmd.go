@@ -71,6 +71,10 @@ func shellCmd(env Env) *cobra.Command {
 					return usagef("usage: %s manage | %s new [name]", fnName(env), fnName(env))
 				}
 				return shellFollow(env, sh, func(env Env) error { return shellMenu(env, sh, mode, name) })
+			case (args[0] == "list" || args[0] == "ls") && !slices.ContainsFunc(args, func(a string) bool {
+				return a == "-h" || strings.HasPrefix(a, "--help") || strings.HasPrefix(a, "--names")
+			}):
+				return withNews(env, true, func() error { return shellFollow(env, sh, command) })
 			case args[0] == "sync" || slices.Contains(autoCommands, args[0]):
 				return shellFollow(env, sh, command)
 			case slices.Contains(ksSubcommands, args[0]):
@@ -78,7 +82,9 @@ func shellCmd(env Env) *cobra.Command {
 			case len(args) > 1:
 				return usagef("usage: %s [name | number | none | manage | new | %s]", fnName(env), joinBar(ksSubcommands))
 			}
-			return shellFollow(env, sh, func(env Env) error { return shellSelect(env, sh, args[0]) })
+			return withNews(env, false, func() error {
+				return shellFollow(env, sh, func(env Env) error { return shellSelect(env, sh, args[0]) })
+			})
 		},
 	}
 }
@@ -103,6 +109,7 @@ var ksHelp = [][2]string{
 	{"manage", "add, clone, rename, recolour, reorder, delete clusters"},
 	{"new [name]", "create a cluster (browser login for OpenShift)"},
 	{"update [--check]", "update kubewarp to the latest release; --check only looks"},
+	{"update [notify|auto|off]", "set what happens once a day when there is a new version: say so, install it, never look"},
 	{"uninstall", "remove kubewarp and its shell setup"},
 	{"version", "show the version"},
 	{"help", "show this help"},
@@ -269,6 +276,9 @@ func shellMenu(env Env, sh string, mode manageMode, newName string) error {
 			}
 			warnings = append(warnings, fmt.Sprintf("%s not found: login program of %s (%s doctor)", clean.Short(t.Name, 60), strings.Join(names, ", "), fnName(env)))
 		}
+	}
+	if mode == openSwitch {
+		warnings = append(warnings, lookForUpdate(env).lines(true)...)
 	}
 	rowsOf := func(cfg *config.Config) []menu.Row {
 		missing = missingTools(env, cfg)

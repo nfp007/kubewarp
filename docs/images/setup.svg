@@ -5,7 +5,7 @@
 <text x="20.00" y="41.97" textLength="6.75" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6">$</text>
 <text x="26.75" y="41.97" textLength="101.21" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> kubewarp setup</text>
 <text x="20.00" y="55.08" textLength="6.75" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6">…</text>
-<text x="20.00" y="68.19" textLength="80.97" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[3/6] Prompt</text>
+<text x="20.00" y="68.19" textLength="80.97" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[3/7] Prompt</text>
 <text x="20.00" y="81.31" textLength="377.86" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  check   your prompt does not show the selected cluster</text>
 <text x="20.00" y="94.42" textLength="215.92" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  action  choose how to show it:</text>
 <text x="20.00" y="107.54" textLength="87.72" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          1) </text>
@@ -18,7 +18,7 @@
 <text x="20.00" y="133.77" textLength="182.18" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          3) do not show it</text>
 <text x="20.00" y="146.88" textLength="155.19" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          Choice [1]: 2</text>
 <text x="20.00" y="159.99" textLength="6.75" lengthAdjust="spacingAndGlyphs" xml:space="preserve" opacity="0.6">…</text>
-<text x="20.00" y="173.11" textLength="94.47" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[5/6] Clusters</text>
+<text x="20.00" y="173.11" textLength="94.47" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[5/7] Clusters</text>
 <text x="20.00" y="186.22" textLength="526.31" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  check   your cluster list is empty; 2 new kubeconfigs in ~/.kube: dev, stage</text>
 <text x="20.00" y="199.34" textLength="283.40" lengthAdjust="spacingAndGlyphs" xml:space="preserve">          4 new clusters in ~/.kube/config</text>
 <text x="20.00" y="212.45" textLength="317.14" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  action  choose where your clusters come from:</text>

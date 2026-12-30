@@ -58,6 +58,7 @@ complete -c %[1]s -F -n '__fish_seen_subcommand_from import export'
 complete -c %[1]s -f -n '__fish_seen_subcommand_from sync; and not __fish_seen_subcommand_from add; and not __fish_is_first_arg' -a '(command kubewarp shell complete sync (commandline -opc)[3..-1] 2>/dev/null)'
 complete -c %[1]s -F -n '__fish_seen_subcommand_from sync; and __fish_seen_subcommand_from add'
 complete -c %[1]s -f -n '__fish_seen_subcommand_from login list ls; and not __fish_seen_subcommand_from sync clone' -a '(command kubewarp shell complete 2 2>/dev/null)'
+complete -c %[1]s -f -n '__fish_seen_subcommand_from update; and test (count (commandline -opc)) -eq 2' -a '(command kubewarp shell complete update 2>/dev/null)'
 complete -c %[1]s -f -n '__fish_seen_subcommand_from clone; and test (count (commandline -opc)) -eq 2' -a '(command kubewarp shell complete 2 2>/dev/null)'
 if not set -q KUBEWARP_CLUSTER
     set -gx KUBECONFIG %[2]s
@@ -137,6 +138,7 @@ fi
   else
     case "$pos,${COMP_WORDS[1]}" in
       1,*|2,login|2,clone) ;;
+      2,update) args=(update) ;;
       *,list|*,ls) args=(2) ;;
       *) return 0 ;;
     esac
@@ -166,6 +168,8 @@ complete -o default -F __kubewarp_complete_%[1]s %[1]s
     items=("${(@f)$(command kubewarp shell complete sync "${(@)words[3,CURRENT-1]}" --zsh 2>/dev/null)}")
   elif (( CURRENT == 2 )); then
     items=("${(@f)$(command kubewarp shell complete 1 --zsh 2>/dev/null)}")
+  elif (( CURRENT == 3 )) && [[ $words[2] == update ]]; then
+    items=("${(@f)$(command kubewarp shell complete update --zsh 2>/dev/null)}")
   elif [[ $words[2] == (list|ls) || ( $CURRENT == 3 && $words[2] == (login|clone) ) ]]; then
     items=("${(@f)$(command kubewarp shell complete 2 --zsh 2>/dev/null)}")
   fi

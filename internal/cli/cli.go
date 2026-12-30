@@ -55,6 +55,11 @@ type Env struct {
 	Diag *diagnose.Diagnoser
 	// Interactive is true when stdin is a terminal, so questions can be asked.
 	Interactive bool
+	// StderrTerminal is true when stderr is one: messages of the kw function are seen there.
+	StderrTerminal bool
+	// Background starts kubewarp with args so that it outlives this command, without
+	// waiting for it. nil: nothing runs in the background, so there is no update check.
+	Background func(args []string) error
 	// ParentShell is the shell kubewarp was started from ("" = unknown).
 	ParentShell func() string
 	// Exe is the path kubewarp was started by ("" = unknown).
@@ -65,10 +70,12 @@ type Env struct {
 
 // OSEnv returns the real process environment.
 func OSEnv() Env {
+	exe := exePath()
 	return Env{
 		Environ: os.Environ(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		RunMenu: menu.Run, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
-		Interactive: term.IsTerminal(int(os.Stdin.Fd())), ParentShell: shell.Parent, Exe: exePath(),
+		Interactive: term.IsTerminal(int(os.Stdin.Fd())), ParentShell: shell.Parent, Exe: exe,
+		StderrTerminal: term.IsTerminal(int(os.Stderr.Fd())), Background: detached(exe),
 	}
 }
 

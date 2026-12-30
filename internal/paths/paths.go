@@ -14,7 +14,7 @@ type Paths struct {
 	KubeDir   string // per-cluster kubeconfigs: <KubeDir>/config.<name>
 	ConfigDir string // config.yaml
 	CacheDir  string // status cache
-	StateDir  string // placeholder kubeconfig, state of the shared lists, archive
+	StateDir  string // placeholder kubeconfig, state of the shared lists and of updates, archive
 }
 
 // FromEnv resolves the paths from environment variables. KUBEWARP_KUBE_DIR overrides the
@@ -66,6 +66,9 @@ func (p Paths) SyncDir() string { return filepath.Join(p.StateDir, "sync") }
 // ListCacheDir holds the shared lists as last read from a server, so that unchanged ones
 // need not be loaded again.
 func (p Paths) ListCacheDir() string { return filepath.Join(p.CacheDir, "lists") }
+
+// UpdateDir holds what kubewarp remembers about its daily look for a new version.
+func (p Paths) UpdateDir() string { return filepath.Join(p.StateDir, "update") }
 
 // ArchiveDir holds the kubeconfigs of clusters that a shared list removed.
 func (p Paths) ArchiveDir() string { return filepath.Join(p.StateDir, "archive") }

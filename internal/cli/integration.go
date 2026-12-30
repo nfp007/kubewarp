@@ -5,6 +5,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -65,12 +66,13 @@ picks another one):
   zsh   ~/.zshrc                               (a block between kubewarp markers)
   bash  ~/.bashrc (your login profile on macOS)   (a block between kubewarp markers)
 
-Setup goes through six steps and shows for each what it checked and what it does: shell,
-PATH, prompt, startup file, clusters, and the programs your clusters need. It asks at most
-three things: whether to add kubewarp's directory to PATH (only if it is missing there),
-how to show the selected cluster in your prompt, and where your clusters come from (only
+Setup goes through seven steps and shows for each what it checked and what it does: shell,
+PATH, prompt, startup file, clusters, the programs your clusters need, and updates. It asks
+at most four things: whether to add kubewarp's directory to PATH (only if it is missing
+there), how to show the selected cluster in your prompt, where your clusters come from (only
 if there are new ones or the cluster list is empty): kubeconfigs, a file, or a team list to
-follow. Your prompt itself is not edited: kubewarp init wraps it when the shell starts.
+follow, and what to do about new versions of kubewarp. Your prompt itself is not edited:
+kubewarp init wraps it when the shell starts.
 
 --profile adds the clusters of a shared list once, as your own, from a file or an https
 address (see kubewarp import --help). To keep them up to date with the list, follow it
@@ -333,7 +335,7 @@ func runSetup(ctx context.Context, env Env, f setupFlags) error {
 		}
 	}
 
-	st := &steps{w: w, of: 6}
+	st := &steps{w: w, of: 7}
 	fmt.Fprintln(w, "kubewarp setup")
 	shellStep(st, targets, len(f.shells) > 0)
 	pathStep(env, a, st, targets, &f)
@@ -349,6 +351,10 @@ func runSetup(ctx context.Context, env Env, f setupFlags) error {
 	}
 	clustersErr := clustersStep(ctx, env, a, st, p, prof, f.dryRun)
 	toolsStep(env, st, p)
+	updatesErr := updatesStep(env, a, st, p, errors.Is(clustersErr, errStopped))
+	if clustersErr == nil {
+		clustersErr = updatesErr
+	}
 	if f.dryRun {
 		fmt.Fprintln(w, "\nDry run: nothing was changed.")
 		return clustersErr

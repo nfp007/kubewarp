@@ -35,6 +35,8 @@ type fixture struct {
 	interactive bool
 	parent      string // shell kubewarp is started from
 	exe         string
+	seen        bool                 // stderr is a terminal
+	background  func([]string) error // nil: no update check
 	http        *http.Client
 	in          io.Reader // instead of stdin
 	menuRun     func(menu.Model) (menu.Result, error)
@@ -61,14 +63,18 @@ func (f *fixture) tools(t *testing.T, which ...string) {
 func (f *fixture) run(args ...string) int {
 	f.stdout.Reset()
 	f.stderr.Reset()
+	return Run(args, f.env())
+}
+
+func (f *fixture) env() Env {
 	var in io.Reader = strings.NewReader(f.stdin)
 	if f.in != nil {
 		in = f.in
 	}
-	return Run(args, Env{
+	return Env{
 		Environ:     f.h.Environ(),
 		Stdin:       in,
-		Interactive: f.interactive,
+		Interactive: f.interactive, StderrTerminal: f.seen, Background: f.background,
 		ParentShell: func() string { return f.parent },
 		Exe:         f.exe,
 		HTTP:        f.http,
@@ -97,7 +103,7 @@ func (f *fixture) run(args ...string) int {
 			}
 			return f.menuResult, nil
 		},
-	})
+	}
 }
 
 func TestVersion(t *testing.T) {

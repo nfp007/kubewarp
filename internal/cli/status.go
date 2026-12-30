@@ -373,6 +373,8 @@ func doctorCmd(env Env) *cobra.Command {
   list      each shared list you follow: it is read now, for at most 15 seconds. Below it is
             what the last sync could not apply (!). Nothing of the list is applied, and
             nothing asks for a password
+  updates   what happens with new versions of kubewarp, the last check, and what prevents
+            an automatic update
   shell     PATH, the startup files, and this shell
 
 Exit code 1: something that you need is missing or cannot be read.`,
@@ -421,6 +423,7 @@ Exit code 1: something that you need is missing or cannot be read.`,
 				fail = true
 			}
 
+			doctorUpdates(env, p, cfg)
 			if _, ok := tools.LookPath("kubewarp", env.Getenv("PATH")); !ok && env.Exe != "" {
 				fmt.Fprintf(w, "✗ PATH     kubewarp is not in PATH: run %s setup\n", tilde(env, env.Exe))
 				fail = true

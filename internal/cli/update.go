@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/nfp007/kubewarp/internal/config"
 	"github.com/nfp007/kubewarp/internal/fsutil"
 	"github.com/nfp007/kubewarp/internal/paths"
 	"github.com/nfp007/kubewarp/internal/selfupdate"
@@ -37,13 +37,26 @@ func managedByMise(exe string) bool {
 	return strings.Contains(real, "/mise/installs/")
 }
 
+const updateModesHelp = `Once a day, when you open the menu, switch to a cluster or run kw list in a terminal,
+kubewarp looks in the background whether there is a new version. It sends nothing about you
+or your clusters. What happens then is one setting:
+
+  notify  the menu and kw list say so (default)
+  auto    it is installed like with kubewarp update, and the next command says so. If
+          kubewarp cannot replace its own file, you get the notice instead
+  off     it never looks
+
+It never looks in scripts, pipes and CI. kubewarp doctor shows the setting and the last check.`
+
 func updateCmd(env Env) *cobra.Command {
 	var checkOnly bool
 	c := &cobra.Command{
 		Use:   "update",
 		Short: "Update kubewarp to the latest release",
 		Long: `Download the latest release, check its signature and checksum and replace this kubewarp
-binary. Your clusters, settings and shell setup stay as they are.`,
+binary. Your clusters, settings and shell setup stay as they are.
+
+` + updateModesHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), updateTimeout)
@@ -52,11 +65,32 @@ binary. Your clusters, settings and shell setup stay as they are.`,
 		},
 	}
 	c.Flags().BoolVar(&checkOnly, "check", false, "only show whether a newer release exists")
+	for _, mode := range config.UpdateModes {
+		c.AddCommand(updateModeCmd(env, mode))
+	}
+	c.AddCommand(updateBackgroundCmd(env))
 	return c
 }
 
+// installRelease downloads and checks rel and replaces target, unless someone else has
+// replaced or removed it meanwhile.
+func installRelease(ctx context.Context, src selfupdate.Source, rel selfupdate.Release, target string) error {
+	was, err := os.Stat(target)
+	if err != nil {
+		return err
+	}
+	bin, err := src.Binary(ctx, rel)
+	if err != nil {
+		return err
+	}
+	if now, err := os.Stat(target); err != nil || !os.SameFile(was, now) {
+		return fmt.Errorf("%s was replaced or removed meanwhile", target)
+	}
+	return fsutil.WriteAtomic(target, bin, 0o755)
+}
+
 func runUpdate(ctx context.Context, env Env, checkOnly bool) error {
-	src := selfupdate.Source{Client: http.DefaultClient, Repo: selfupdate.Repo, Base: env.Getenv("KUBEWARP_BASE_URL")}
+	src := updateSource(env)
 	rel, err := src.Latest(ctx, env.GOOS, env.GOARCH)
 	if err != nil {
 		return err
@@ -83,17 +117,34 @@ func runUpdate(ctx context.Context, env Env, checkOnly bool) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(env.Stderr, "Downloading kubewarp %s ...\n", rel.Version)
-	bin, err := src.Binary(ctx, rel)
+	p, err := paths.FromEnv(env.Getenv)
 	if err != nil {
-		return fmt.Errorf("%w; kubewarp %s is unchanged", err, version.Version)
+		return err
 	}
-	if err := fsutil.WriteAtomic(target, bin, 0o755); err != nil {
+	was, err := os.Stat(target)
+	if err != nil {
+		return err
+	}
+	dir := updateDir(p)
+	unlock, waited, err := lockUpdate(ctx, env, dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if now, err := os.Stat(target); waited && err == nil && !os.SameFile(was, now) {
+		fmt.Fprintln(w, "✓ kubewarp was updated meanwhile; see kubewarp version")
+		return nil
+	}
+	fmt.Fprintf(env.Stderr, "Downloading kubewarp %s ...\n", rel.Version)
+	if err := installRelease(ctx, src, rel, target); err != nil {
 		if errors.Is(err, fs.ErrPermission) {
 			return fmt.Errorf("no permission to write to %s; run the update as the user who installed kubewarp there", filepath.Dir(target))
 		}
-		return err
+		return fmt.Errorf("%w; kubewarp %s is unchanged", err, version.Version)
 	}
+	// It counts as the look of the day, and what an earlier one had to say is over.
+	_ = dir.Write(selfupdate.State{Checked: timeNow(), Latest: rel.Version})
+	dir.Drop()
 	fmt.Fprintf(w, "✓ updated kubewarp %s → %s (%s)\n", version.Version, rel.Version, tilde(env, target))
 	fmt.Fprintf(w, "  what changed: %s/releases\n", selfupdate.Repo)
 	return nil
@@ -174,6 +225,16 @@ func runUninstall(ctx context.Context, env Env, yes, purge bool) error {
 			fmt.Fprintln(w, "Nothing removed.")
 			return nil
 		}
+	}
+	// An update that runs would bring the program back.
+	if _, err := os.Stat(p.UpdateDir()); err == nil {
+		wait, cancel := context.WithTimeout(ctx, updateTimeout)
+		defer cancel()
+		unlock, _, err := lockUpdate(wait, env, updateDir(p))
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
 	if err := runSetup(ctx, env, setupFlags{yes: true, remove: true, opts: setup.Options{Name: shell.DefaultFn}}); err != nil {
 		return err

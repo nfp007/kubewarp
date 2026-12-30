@@ -222,10 +222,13 @@ Still stuck? [Open an issue](https://github.com/nfp007/kubewarp/issues) with the
 
 ```sh
 kubewarp update       # install the latest release; it must be signed with kubewarp's release key
+kubewarp update auto  # from now on, install new releases automatically
 kubewarp uninstall    # show what will be removed, ask, then remove kubewarp and its shell setup
 ```
 
 Your kubeconfig files always stay. An update also keeps your clusters and settings.
+Once a day kubewarp looks for a new version and tells you; it sends nothing about you or your
+clusters, and `kubewarp update off` stops it.
 More about [updates](docs/install.md#update) and [uninstalling](docs/install.md#uninstall).
 
 [Security](SECURITY.md): report a problem, how releases are signed.

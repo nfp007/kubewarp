@@ -68,11 +68,11 @@ curl -fsSL .../install.sh | bash -s -- --version v0.9.0 --dir /usr/local/bin
 `kubewarp setup` sets up the shell you run it from. To use kubewarp in a second shell, run
 it there too, or pass `--shell`.
 
-Setup goes through six steps and shows the result of each. It asks before it adds anything to
+Setup goes through seven steps and shows the result of each. It asks before it adds anything to
 your `PATH` or your cluster list. If something is fine already, it says so and goes on. For example:
 
 ```
-[2/6] PATH
+[2/7] PATH
   check   ~/.local/bin is not in your PATH, so your shell does not find kubewarp
   action  Add it? [Y/n]
 ```
@@ -85,6 +85,7 @@ your `PATH` or your cluster list. If something is fine already, it says so and g
 | 4. Startup file | Does your shell load kubewarp in every new terminal? | If not, writes a few lines to your shell's startup file (listed below), with your answers from steps 2 and 3. From then on `kw` works in new terminals | |
 | 5. Clusters | Which clusters are in kubewarp's list? Are there others in `~/.kube`? | If there are new ones, or your list is empty, asks where to get clusters from (see below). You can skip this and add them later | list empty: add the files found, else skip; otherwise skip |
 | 6. Programs | Are `oc`, `kubectl` and the login programs of your clusters installed? | Shows how to install what is missing. It installs nothing itself | |
+| 7. Updates | What happens when there is a new version of kubewarp? | Asks: tell you, [install it automatically](#update), or never look | the setting you have; at first: tell you |
 
 **Choices in step 5.** The first two appear only if setup finds something there:
 
@@ -164,7 +165,7 @@ follow them.
 | File | Change | After `kubewarp setup --remove` |
 |---|---|---|
 | startup file of the shell you set up ([table above](#2-set-up-your-shell)) | fish: a file of its own; zsh and bash: one block between markers | file or block removed; in zsh and bash the empty line before the block stays. If the fish file is a symlink, only the link is removed |
-| `~/.config/kubewarp/config.yaml` | the cluster list, only if you add clusters | kept |
+| `~/.config/kubewarp/config.yaml` | the cluster list, only if you add clusters; the setting for updates, only if you change it | kept |
 | `~/.kube/config.<name>` | new files for the clusters you add: of a shared list, without credentials, or picked from `~/.kube/config`, with their login. An existing file changes only if you add or replace its login that way. `~/.kube/config` is only read | kept |
 | `~/.local/state/kubewarp/none.kubeconfig` | an empty, read-only kubeconfig, selected while no cluster is | kept |
 | `~/.local/state/kubewarp/sync/`, `~/.cache/kubewarp/lists/` | only if you follow a team list in step 5: what was last applied, and the list as last read. Its address goes into `config.yaml` | kept |
@@ -190,6 +191,10 @@ tell "no network" from "cluster down". Where that address is blocked, every clus
 reached is shown as `network down`. Set another address as `diagnostics.probeURL` in
 `config.yaml` ([example](features.md#configuration-and-setup)).
 
+**Look for a new version.** Once a day kubewarp asks `https://github.com/nfp007/kubewarp` for the
+latest release. The request holds nothing about you or your clusters, no ID and not even your
+version; GitHub sees your IP address. `kubewarp update off` stops it ([more](#update)).
+
 **Written later, while you use it:**
 
 | File | When |
@@ -203,6 +208,8 @@ reached is shown as `network down`. Set another address as `diagnostics.probeURL
 | `~/.kube/config.<name>` | only on your action: a login (`oc` stores the token there), accepting a certificate, adding a shared cluster list or clusters of a large kubeconfig (also their logins), a sync for the clusters of a list you follow (server, certificates, login program), or creating, cloning (a new file; a token only if you say so), editing, renaming or deleting the cluster |
 | `~/.kube/.kubewarp-move.*` | for a moment, while a sync renames clusters; an interrupted one is finished by the next |
 | `~/.local/state/kubewarp/sync/` | each sync: per list the values last applied, the last 50 changes and clashes; `.names.json`: which team cluster had a name. No credentials |
+| `~/.local/state/kubewarp/update/` | the daily look for a new version: `state.json` (time, newest version, last error), `message` (what the next command tells you), `lock` |
+| `~/.local/bin/kubewarp`, or where you installed it | `kubewarp update`; with `kubewarp update auto` also by itself |
 | `~/.local/state/kubewarp/archive/` | a sync removed a cluster or changed its server: its kubeconfig **with the login**, readable only by you. Deleted by the first sync after 90 days, or with `kubewarp uninstall --purge` |
 | the file you name in `kw export <file>` | IDs, names, types, API servers, CA certificates, colours, descriptions, labels and login methods, no credentials; an existing file only with `--force`, and clusters leave it only after a question or with `--drop` |
 
@@ -290,6 +297,7 @@ end
 | kube context on the right side of the prompt (fish, zsh) | `kubewarp setup --prompt-right` |
 | command name, for example `k` instead of `kw` | `kubewarp setup --name k` |
 | let `oc` / `kubectl` run with no cluster selected | `kubewarp setup --no-guard` |
+| what happens when there is a new version | `kubewarp update notify` (or `auto`, `off`) |
 | use kubewarp in another shell too | `kubewarp setup` in that shell |
 
 Clusters, colours and your own key bindings are in `~/.config/kubewarp/config.yaml`; see the
@@ -305,7 +313,24 @@ kubewarp update --check   # only show whether there is one
 The signature of the release's `checksums.txt` and the archive's checksum are checked before
 the binary is replaced: an update is installed only if it is signed with kubewarp's release key. If
 anything fails, the old version stays. Clusters, settings and shell setup are kept.
-kubewarp never looks for updates by itself.
+
+**New versions.** Once a day, when you open the menu, switch to a cluster or run `kw list`, kubewarp
+looks in the background whether there is a new version. You choose what happens then, in the setup or
+with:
+
+| Command | What happens |
+|---|---|
+| `kubewarp update notify` (default) | the menu and `kw list` say `kubewarp 1.2.3 is available: kw update` |
+| `kubewarp update auto` | it is installed, with the checks above; the next command says `updated kubewarp 1.2.2 → 1.2.3` |
+| `kubewarp update off` | nothing: kubewarp never looks |
+
+- It does not slow down a command, and is silent if there is no network.
+- It does not look in scripts, pipes and CI, and not if you built kubewarp yourself.
+- `auto` never installs a pre-release or an older version. If it fails, you are told once, and it
+  tries again a day later.
+- `auto` replaces only a program file that is yours and that you can write. If kubewarp came from a
+  package manager, or is a symlink, you get the notice instead.
+- `kubewarp doctor` shows the setting, the last check, and why kubewarp cannot update itself.
 
 | Installed with | Update with |
 |---|---|

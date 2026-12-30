@@ -42,6 +42,9 @@ const Repo = "https://github.com/nfp007/kubewarp"
 //go:embed release.pub
 var PublicKey []byte
 
+// ErrSignature is returned for a release that the release key has not signed.
+var ErrSignature = errors.New("the signature is not from kubewarp's release key")
+
 // maxSize bounds downloads and the unpacked binary (today about 5 and 12 MB).
 const maxSize = 200 << 20
 
@@ -124,7 +127,7 @@ func verify(sums, sig []byte) error {
 		return fmt.Errorf("unexpected release key %T", key)
 	}
 	if sum := sha256.Sum256(sums); !ecdsa.VerifyASN1(pub, sum[:], sig) {
-		return errors.New("the signature is not from kubewarp's release key")
+		return ErrSignature
 	}
 	return nil
 }
@@ -242,6 +245,12 @@ func Newer(a, b string) (newer, ok bool) {
 		return prea == "" && preb != "", true
 	}
 	return comparePre(prea, preb) > 0, true
+}
+
+// Stable reports whether v is the version of a release: no pre-release, no other build.
+func Stable(v string) bool {
+	_, pre, ok := parse(v)
+	return ok && pre == "" && !strings.Contains(v, "+")
 }
 
 var preParts = regexp.MustCompile(`[0-9]+|[^0-9]+`)

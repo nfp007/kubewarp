@@ -3,6 +3,14 @@
 What is new for users. Versions before 0.9.0 were under Apache-2.0 and are no longer offered for
 download; `kubewarp update` brings you to the latest one.
 
+## 0.10.0 (2026-12-30)
+
+- kubewarp looks once a day for a new version, and the menu and `kw list` say so. With
+  `kw update auto` it installs new versions by itself, with the same check of the signature as
+  `kubewarp update`; `kw update off` switches the look off. The setup asks for it, and
+  `kubewarp doctor` shows the setting and the last check. It never looks in scripts and CI, and sends
+  nothing about you or your clusters.
+
 ## 0.9.1 (2026-12-30)
 
 - **Security:** kubewarp asks before it runs a known login program (`aws`, `kubelogin`, ...) that a

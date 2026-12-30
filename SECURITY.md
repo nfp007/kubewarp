@@ -31,6 +31,11 @@ A way around one of these is a vulnerability:
   `kubewarp update` checks it with the key built into the installed program and refuses
   anything else. The one exception is a local directory that you name yourself in
   `KUBEWARP_BASE_URL`, for your own builds: it needs no signature.
+- By default kubewarp only says that there is a new version. After `kubewarp update auto` it installs
+  releases by itself, within a day and without asking, with the same checks and never from a local
+  directory. You then trust the release key at any time, not only when you run an update. If the
+  signature or the checksum is wrong, the installed program stays and kubewarp says so once.
+  [ADR 0006](docs/adr/0006-automatic-updates.md) has the details.
 - The install script checks the same signature, with the same exception. The script comes from the same repository as
   the release, so this protects against changed release files, not against someone who can
   change the repository itself.

@@ -65,6 +65,7 @@ Dependabot. A licence it does not know is an error: check first that it fits the
 | [ADR 0003 — Single binary](docs/adr/0003-single-binary.md) | One binary, shared core, no daemon |
 | [ADR 0004 — Login programs](docs/adr/0004-login-programs.md) | Logins of other clusters, and which programs are run |
 | [ADR 0005 — Team sync](docs/adr/0005-team-sync.md) | Following shared cluster lists, and the risk in it |
+| [ADR 0006 — Automatic updates](docs/adr/0006-automatic-updates.md) | The daily look for a new version, and installing it |
 
 ## Commits
 

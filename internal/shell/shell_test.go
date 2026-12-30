@@ -410,6 +410,7 @@ printf '<%s>' "$@" | { read -r l; printf 'got-%s%sx\n' "$l" "$sep"; }`)
 		{"kw list ", "<2>"},
 		{"kw list prod ", "<2>"},
 		{"kw ls prod dev ", "<2>"},
+		{"kw update ", "<update>"},
 		{"kw clone prod ", ""}, // the new name
 		{"kw sync add ", ""},
 		{"kw export ", ""},
