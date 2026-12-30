@@ -621,7 +621,7 @@ func TestCreateNeedsContent(t *testing.T) {
 func TestFillInAgain(t *testing.T) {
 	f := newFixture(t)
 	good := testutil.KubeConfig("https://api.tpl.example.com:6443")
-	editor := f.h.Write(t, "bin/editor", "#!/bin/sh\nif /bin/grep -q typed \"$1\"; then /bin/cat > \"$1\" <<'E'\n"+good+"\nE\nelse echo '{[ typed' > \"$1\"; fi\n")
+	editor := f.h.Write(t, "bin/editor", "#!/bin/sh\nread -r line < \"$1\"\nif [ \"$line\" = '{[ typed' ]; then /bin/cat > \"$1\" <<'E'\n"+good+"\nE\nelse echo '{[ typed' > \"$1\"; fi\n")
 	if err := os.Chmod(editor, 0o755); err != nil {
 		t.Fatal(err)
 	}
